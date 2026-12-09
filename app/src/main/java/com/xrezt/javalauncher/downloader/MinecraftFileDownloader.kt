@@ -222,30 +222,31 @@ object MinecraftFileDownloader {
             progress = progress.copy(fraction = 0.08f, status = "Downloading $versionId.json...")
             onProgress(progress)
             val versionMetaText = fetchText(versionUrl)
-            File(versionDir, "$versionId.json").writeText(versionMetaText)
             val versionMeta = JSONObject(versionMetaText)
+            writeTextAtomic(File(versionDir, "$versionId.json"), versionMetaText)
             val requiredRuntimeMajor = versionMeta.optJSONObject("javaVersion")?.optInt("majorVersion", 8) ?: 8
             val requiredLwjgl = RuntimeManager.detectLwjglVersion(versionId, versionMetaText)
             progress = progress.copy(versionJsonReady = true, fraction = 0.12f)
             onProgress(progress)
 
             // 1. Download Client JAR
-            val clientUrl = versionMeta
-                .getJSONObject("downloads")
-                .getJSONObject("client")
-                .getString("url")
+            val clientObj = versionMeta.getJSONObject("downloads").getJSONObject("client")
+            val clientUrl = clientObj.getString("url")
+            val expectedClientSize = clientObj.optLong("size", -1L)
             val clientJarFile = File(versionDir, "$versionId.jar")
             progress = progress.copy(status = "Downloading $versionId.jar...")
             onProgress(progress)
-            if (!clientJarFile.exists() || clientJarFile.length() == 0L) {
-                downloadToFile(clientUrl, clientJarFile)
+            if (!clientJarFile.exists() || clientJarFile.length() == 0L ||
+                (expectedClientSize > 0L && clientJarFile.length() != expectedClientSize)
+            ) {
+                downloadToFileAtomic(clientUrl, clientJarFile)
             }
             progress = progress.copy(clientJarReady = true, fraction = 0.24f)
             onProgress(progress)
 
             // 2. Download Required Libraries
             val librariesArray = versionMeta.optJSONArray("libraries")
-            val artifactTasks = mutableListOf<Pair<String, File>>()
+            val artifactTasks = mutableListOf<Triple<String, File, Long>>()
             if (librariesArray != null) {
                 for (i in 0 until librariesArray.length()) {
                     val lib = librariesArray.getJSONObject(i)
@@ -253,17 +254,19 @@ object MinecraftFileDownloader {
                     val artifact = downloads.optJSONObject("artifact") ?: continue
                     val url = artifact.optString("url")
                     val path = artifact.optString("path")
+                    val size = artifact.optLong("size", -1L)
                     if (url.isNotBlank() && path.isNotBlank()) {
-                        artifactTasks.add(url to File(libsDir, path))
+                        artifactTasks.add(Triple(url, File(libsDir, path), size))
                     }
                 }
             }
 
             val totalLibs = artifactTasks.size.coerceAtLeast(1)
-            artifactTasks.forEachIndexed { index, (url, targetFile) ->
-                if (!targetFile.exists() || targetFile.length() == 0L) {
-                    targetFile.parentFile?.mkdirs()
-                    downloadToFile(url, targetFile)
+            artifactTasks.forEachIndexed { index, (url, targetFile, expectedSize) ->
+                val needsDownload = !targetFile.exists() || targetFile.length() == 0L ||
+                    (expectedSize > 0L && targetFile.length() != expectedSize)
+                if (needsDownload) {
+                    downloadToFileAtomic(url, targetFile)
                 }
                 val libFrac = 0.24f + (0.22f * ((index + 1).toFloat() / totalLibs.toFloat()))
                 progress = progress.copy(
@@ -275,7 +278,7 @@ object MinecraftFileDownloader {
                 onProgress(progress)
             }
 
-            // 3. Download Asset Index & Game Sound/Texture Objects
+            // 3. Download Asset Index & Game Sound/Texture Objects (self-healing if corrupted)
             val assetIndexObj = versionMeta.optJSONObject("assetIndex")
             if (assetIndexObj != null) {
                 val assetId = assetIndexObj.getString("id")
@@ -283,19 +286,19 @@ object MinecraftFileDownloader {
                 progress = progress.copy(status = "Downloading asset index ($assetId)...")
                 onProgress(progress)
                 val assetIndexFile = File(indexesDir, "$assetId.json")
-                if (!assetIndexFile.exists() || assetIndexFile.length() == 0L) {
-                    downloadToFile(assetUrl, assetIndexFile)
-                }
+
+                val parsedAssetIndex = parseOrRedownloadJson(assetIndexFile, assetUrl)
                 progress = progress.copy(assetIndexReady = true, fraction = 0.48f)
                 onProgress(progress)
 
-                val objectsJson = JSONObject(assetIndexFile.readText()).optJSONObject("objects")
+                val objectsJson = parsedAssetIndex?.optJSONObject("objects")
                 if (objectsJson != null) {
                     val keys = objectsJson.keys()
                     val hashes = ArrayList<String>()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        val hash = objectsJson.getJSONObject(k).optString("hash")
+                        val entry = objectsJson.optJSONObject(k) ?: continue
+                        val hash = entry.optString("hash")
                         if (hash.length >= 2) hashes.add(hash)
                     }
                     val missingHashes = hashes.distinct().filter { hash ->
@@ -304,31 +307,32 @@ object MinecraftFileDownloader {
                         !f.exists() || f.length() == 0L
                     }
                     if (missingHashes.isNotEmpty()) {
-                        val semaphore = Semaphore(8)
+                        val semaphore = Semaphore(6)
                         val completed = AtomicInteger(0)
                         val totalAssets = missingHashes.size
-                        missingHashes.map { hash ->
-                            async {
-                                semaphore.withPermit {
-                                    val prefix = hash.substring(0, 2)
-                                    val target = File(objectsDir, "$prefix/$hash").apply {
-                                        parentFile?.mkdirs()
-                                    }
-                                    runCatching {
-                                        downloadToFile("$RESOURCES_BASE/$prefix/$hash", target)
-                                    }
-                                    val done = completed.incrementAndGet()
-                                    if (done % 25 == 0 || done == totalAssets) {
-                                        val assetFrac = 0.48f + (0.24f * (done.toFloat() / totalAssets.toFloat()))
-                                        progress = progress.copy(
-                                            fraction = assetFrac,
-                                            status = "Downloading game assets ($done/$totalAssets)..."
-                                        )
-                                        onProgress(progress)
+                        missingHashes.chunked(200).forEach { chunk ->
+                            chunk.map { hash ->
+                                async {
+                                    semaphore.withPermit {
+                                        val prefix = hash.substring(0, 2)
+                                        val target = File(objectsDir, "$prefix/$hash")
+                                        runCatching {
+                                            downloadToFileAtomic("$RESOURCES_BASE/$prefix/$hash", target)
+                                        }
+                                        val done = completed.incrementAndGet()
+                                        if (done % 40 == 0 || done == totalAssets) {
+                                            val assetFrac = 0.48f + (0.24f * (done.toFloat() / totalAssets.toFloat()))
+                                            onProgress(
+                                                progress.copy(
+                                                    fraction = assetFrac,
+                                                    status = "Downloading game assets ($done/$totalAssets)..."
+                                                )
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        }.awaitAll()
+                            }.awaitAll()
+                        }
                     }
                 }
             }
@@ -356,13 +360,32 @@ object MinecraftFileDownloader {
                 )
             )
         } catch (e: Exception) {
+            val detail = "${e.javaClass.simpleName}: ${e.message ?: "Network/IO error"}"
             onProgress(
                 progress.copy(
-                    status = "Download failed",
-                    error = e.message ?: "Network error"
+                    status = "Download failed ($detail)",
+                    error = detail
                 )
             )
         }
+    }
+
+    private fun parseOrRedownloadJson(file: File, url: String): JSONObject? {
+        if (file.exists() && file.length() > 0L) {
+            val existing = runCatching { JSONObject(file.readText()) }.getOrNull()
+            if (existing != null) return existing
+            file.delete()
+        }
+        downloadToFileAtomic(url, file)
+        return runCatching { JSONObject(file.readText()) }.getOrNull()
+    }
+
+    private fun writeTextAtomic(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(text)
+        if (target.exists()) target.delete()
+        tmp.renameTo(target)
     }
 
     private fun fetchText(urlString: String): String {
@@ -375,17 +398,29 @@ object MinecraftFileDownloader {
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
-    private fun downloadToFile(urlString: String, target: File) {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 30000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-        }
-        conn.inputStream.use { input ->
-            target.outputStream().use { output ->
-                input.copyTo(output, bufferSize = 16 * 1024)
+    private fun downloadToFileAtomic(urlString: String, target: File) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 30000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
             }
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
     }
 }

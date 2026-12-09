@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -53,6 +54,7 @@ fun GamePlayScreen(
     val scope = rememberCoroutineScope()
     val consoleLogs by OnyxNativeBridge.consoleLogs.collectAsState()
     val jvmExitCode by OnyxNativeBridge.jvmExitCode.collectAsState()
+    val logListState = rememberLazyListState()
 
     var hudVisible by remember { mutableStateOf(settings.showHudOnStart) }
     var mouseEnabled by remember { mutableStateOf(false) }
@@ -65,6 +67,13 @@ fun GamePlayScreen(
     var cursorOffset by remember { mutableStateOf(Offset(420f, 220f)) }
     var launchTriggered by remember { mutableStateOf(false) }
     var fps by remember { mutableIntStateOf(0) }
+
+    // Auto-scroll boot console to the newest line
+    LaunchedEffect(consoleLogs.size) {
+        if (consoleLogs.isNotEmpty()) {
+            logListState.scrollToItem(consoleLogs.lastIndex)
+        }
+    }
 
     // Poll live EGL swap FPS and auto-hide boot log once frames start rendering
     LaunchedEffect(Unit) {
@@ -152,13 +161,14 @@ fun GamePlayScreen(
             }
         )
 
-        // 2. Live Boot / Runtime Console Banner (auto-hides once frames render)
+        // 2. Live Boot / Runtime Console Banner (kept clear of WASD & JUMP)
         if (showConsoleOverlay) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .widthIn(max = 540.dp)
-                    .heightIn(max = 210.dp)
+                    .padding(start = 205.dp, end = 120.dp, top = 56.dp, bottom = 20.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 210.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xD9080D17))
                     .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(14.dp))
@@ -191,6 +201,7 @@ fun GamePlayScreen(
                 }
 
                 LazyColumn(
+                    state = logListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {

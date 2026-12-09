@@ -64,7 +64,8 @@ object MinecraftProcessLauncher {
         if (!versionJsonFile.exists() || !clientJarFile.exists()) {
             OnyxNativeBridge.appendLog("[Onyx] Version $versionId files missing. Downloading automatically...")
             MinecraftFileDownloader.downloadVersionFiles(context, versionId) { prog ->
-                OnyxNativeBridge.appendLog("[Download] ${(prog.fraction * 100).toInt()}% - ${prog.status}")
+                val msg = prog.error?.let { "Error: $it" } ?: prog.status
+                OnyxNativeBridge.appendLog("[Download] ${(prog.fraction * 100).toInt()}% - $msg")
             }
         }
 
@@ -80,8 +81,13 @@ object MinecraftProcessLauncher {
 
         if (!RuntimeManager.isRuntimeReady(context, normalizedJava, lwjglVersion)) {
             OnyxNativeBridge.appendLog("[Onyx] Installing Runtime $normalizedJava + LWJGL $lwjglVersion + Renderers...")
-            RuntimeManager.ensureRuntimeInstalled(context, normalizedJava, lwjglVersion) { frac, msg ->
-                OnyxNativeBridge.appendLog("[Runtime] ${(frac * 100).toInt()}% - $msg")
+            try {
+                RuntimeManager.ensureRuntimeInstalled(context, normalizedJava, lwjglVersion) { frac, msg ->
+                    OnyxNativeBridge.appendLog("[Runtime] ${(frac * 100).toInt()}% - $msg")
+                }
+            } catch (e: Exception) {
+                OnyxNativeBridge.appendLog("[Runtime Error] ${e.javaClass.simpleName}: ${e.message}")
+                return@withContext -12
             }
         }
 
@@ -101,7 +107,6 @@ object MinecraftProcessLauncher {
             surfaceHeight = surfaceHeight
         )
 
-        // Apply LD_LIBRARY_PATH to Android Bionic linker namespace before any dlopen
         OnyxNativeBridge.setLdLibraryPath(prepared.ldLibraryPath)
 
         prepared.envVars.forEach { (k, v) ->
@@ -119,7 +124,6 @@ object MinecraftProcessLauncher {
             }
         }
 
-        // Boot OpenJDK JLI_Launch on a dedicated 8 MB stack thread
         suspendCancellableCoroutine { cont ->
             val jvmThread = Thread(
                 null,
@@ -218,7 +222,6 @@ object MinecraftProcessLauncher {
             add(File(lwjglNativesDir, "liblwjgl_stb.so").absolutePath)
         }
 
-        // Build Classpath: Android-patched LWJGL jars + platform-allowed game libraries + client JAR
         val cpEntries = LinkedHashSet<String>()
         lwjglDir.listFiles()?.filter { it.extension == "jar" }?.sortedBy { it.name }?.forEach {
             cpEntries.add(it.absolutePath)
