@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -32,8 +33,8 @@ import com.xrezt.javalauncher.engine.GlfwKeys
 import kotlin.math.roundToInt
 
 /**
- * In-game screen matching the requested layout:
- * - Top-left: Star launcher menu button (✦)
+ * In-game screen matching the screenshot layout:
+ * - Top-left: Onyx Logo quick-menu button
  * - Top bar: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
  * - Bottom-left 3x3 cluster:
  *      [PRI] [  W  ] [SEC]
@@ -73,8 +74,9 @@ fun GamePlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1A2639), Color(0xFF101824), Color(0xFF0A0E14))
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF132436), Color(0xFF0C1524), Color(0xFF070B12)),
+                    radius = 1200f
                 )
             )
             .pointerInput(mouseEnabled) {
@@ -90,58 +92,82 @@ fun GamePlayScreen(
                 }
             }
     ) {
-        // Center Viewport Status / Multiplayer Session Info
+        // Center Multiplayer Session Card
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 24.dp),
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0x990B1220))
+                .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(18.dp))
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "Play Multiplayer • ${settings.selectedVersion}",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OnyxLogo(size = 24.dp)
+                Text(
+                    text = "ONYX MULTIPLAYER • ${settings.selectedVersion}",
+                    color = OnyxColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.8.sp
+                )
+            }
             Text(
                 text = if (settings.serverAddress.isBlank())
-                    "Scanning for games on your local network  •  User: ${settings.username}"
+                    "Scanning local network  •  Player: ${settings.username}"
                 else
-                    "Target Server: ${settings.serverAddress}  •  User: ${settings.username}",
-                color = Color(0xFFCBD5E1),
-                fontSize = 13.sp
+                    "Server: ${settings.serverAddress}  •  Player: ${settings.username}",
+                color = OnyxColors.TextSecondary,
+                fontSize = 12.sp
             )
-            Text(
-                text = "Active Inputs: ${if (activeInputs.isEmpty()) "None" else activeInputs.joinToString(", ")}",
-                color = Color(0xFF3FB950),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OnyxColors.Emerald.copy(alpha = 0.16f))
+                    .border(1.dp, OnyxColors.Emerald.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Active Keys: ${if (activeInputs.isEmpty()) "None" else activeInputs.joinToString(" + ")}",
+                    color = OnyxColors.EmeraldBright,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Text(
                 text = lastEvent,
-                color = Color(0xFF94A3B8),
-                fontSize = 11.sp
+                color = OnyxColors.TextMuted,
+                fontSize = 10.sp
             )
         }
 
-        // Top-Left Star Menu Button (always visible)
+        // Top-Left Onyx Menu Button (always visible)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 12.dp, top = 8.dp)
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (showQuickMenu) OnyxColors.Emerald.copy(alpha = 0.3f) else Color(0xBB0D131F))
+                .border(
+                    width = 1.2.dp,
+                    color = if (showQuickMenu) OnyxColors.EmeraldBright else Color.White.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        waitForUpOrCancellation()
+                        showQuickMenu = !showQuickMenu
+                    }
+                },
+            contentAlignment = Alignment.Center
         ) {
-            TapOverlayButton(
-                label = "✦",
-                width = 44.dp,
-                height = 44.dp,
-                shape = RoundedCornerShape(12.dp),
-                isActive = showQuickMenu,
-                fontSizeSp = 22f,
-                opacity = 0.9f
-            ) {
-                showQuickMenu = !showQuickMenu
-            }
+            OnyxLogo(size = 28.dp)
         }
 
         // Top Row Buttons: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
@@ -213,7 +239,6 @@ fun GamePlayScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Row 1: PRI | W | SEC
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     HoldOverlayButton("PRI", dpadSize, dpadSize) { down ->
                         GlfwBridge.sendMouseButton("PRI", GlfwKeys.MOUSE_LEFT, down)
@@ -226,7 +251,6 @@ fun GamePlayScreen(
                     }
                 }
 
-                // Row 2: A | SNEAK | D
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     HoldOverlayButton("A", dpadSize, dpadSize) { down ->
                         GlfwBridge.sendKey("A", GlfwKeys.A, down)
@@ -252,7 +276,6 @@ fun GamePlayScreen(
                     }
                 }
 
-                // Row 3: [spacer] | S | [spacer]
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Spacer(modifier = Modifier.size(dpadSize))
                     HoldOverlayButton("S", dpadSize, dpadSize) { down ->
@@ -298,90 +321,105 @@ fun GamePlayScreen(
             }
         }
 
-        // Virtual Mouse Cursor Overlay
+        // Virtual Mouse Pointer
         if (mouseEnabled) {
             Box(
                 modifier = Modifier
                     .offset { IntOffset(cursorOffset.x.roundToInt(), cursorOffset.y.roundToInt()) }
                     .size(18.dp)
-                    .background(Color.White, CircleShape)
-                    .border(2.dp, Color.Black, CircleShape)
+                    .background(OnyxColors.EmeraldBright, CircleShape)
+                    .border(2.dp, Color.White, CircleShape)
             )
         }
 
-        // IME Quick Chat / Server Input Bar
+        // IME Quick Chat Bar
         if (showImeInput) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 56.dp)
-                    .background(Color(0xEE161B22), RoundedCornerShape(12.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xF00F172A))
+                    .border(1.dp, OnyxColors.EmeraldBright.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                OnyxTextField(
                     value = imeText,
                     onValueChange = { imeText = it },
-                    placeholder = { Text("Type chat or server IP...") },
-                    singleLine = true,
-                    modifier = Modifier.width(280.dp)
+                    label = "Chat / Command",
+                    placeholder = "Type message...",
+                    modifier = Modifier.width(270.dp)
                 )
-                Button(onClick = {
-                    if (imeText.isNotBlank()) {
-                        GlfwBridge.sendText(imeText)
-                        imeText = ""
-                    }
-                    showImeInput = false
-                }) {
-                    Text("Send")
+                Button(
+                    onClick = {
+                        if (imeText.isNotBlank()) {
+                            GlfwBridge.sendText(imeText)
+                            imeText = ""
+                        }
+                        showImeInput = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Emerald),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Send", color = Color(0xFF04140E), fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // Quick Menu Dialog opened by the Top-Left Star (✦) Button
+        // Quick Menu Drawer
         if (showQuickMenu) {
-            Card(
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 12.dp, top = 60.dp)
-                    .width(280.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xF0161B22)),
-                shape = RoundedCornerShape(14.dp)
+                    .width(270.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xF20D1422))
+                    .border(1.dp, OnyxColors.Emerald.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OnyxLogo(size = 24.dp)
+                        Text(
+                            "ONYX QUICK MENU",
+                            color = OnyxColors.TextPrimary,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp,
+                            letterSpacing = 1.sp
+                        )
+                    }
                     Text(
-                        "Xrezt Quick Menu",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                    Text(
-                        "Launch Args: ${launchArgs.take(6).joinToString(" ")} ...",
-                        color = Color(0xFF8B949E),
-                        fontSize = 11.sp
+                        "Args: ${launchArgs.take(6).joinToString(" ")} ...",
+                        color = OnyxColors.TextMuted,
+                        fontSize = 10.sp
                     )
                     Button(
                         onClick = {
                             showQuickMenu = false
                             onOpenSettings()
                         },
+                        colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Emerald),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Custom Settings")
+                        Text("Custom Settings", color = Color(0xFF04140E), fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = {
                             showQuickMenu = false
                             onExitToLauncher()
                         },
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OnyxColors.Crimson.copy(alpha = 0.7f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Return to Launcher Menu", color = Color(0xFFF85149))
+                        Text("Exit to Launcher", color = OnyxColors.Crimson, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -406,12 +444,12 @@ private fun HoldOverlayButton(
             .width(width)
             .height(height)
             .background(
-                color = if (pressed) Color(0xCC2EA043) else Color(0x8816181D),
+                color = if (pressed) OnyxColors.Emerald.copy(alpha = 0.85f) else Color(0x99121721),
                 shape = shape
             )
             .border(
-                width = 1.2.dp,
-                color = if (pressed) Color.White else Color.White.copy(alpha = 0.7f),
+                width = 1.3.dp,
+                color = if (pressed) Color.White else Color.White.copy(alpha = 0.72f),
                 shape = shape
             )
             .pointerInput(label) {
@@ -427,9 +465,9 @@ private fun HoldOverlayButton(
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = if (pressed) Color(0xFF04140E) else Color.White,
             fontSize = fontSizeSp.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -452,12 +490,12 @@ private fun TapOverlayButton(
             .width(width)
             .height(height)
             .background(
-                color = if (isActive) Color(0xCC1F6FEB) else Color(0x8816181D),
+                color = if (isActive) OnyxColors.Cyan.copy(alpha = 0.85f) else Color(0x99121721),
                 shape = shape
             )
             .border(
-                width = 1.2.dp,
-                color = if (isActive) Color(0xFF79C0FF) else Color.White.copy(alpha = 0.7f),
+                width = 1.3.dp,
+                color = if (isActive) Color.White else Color.White.copy(alpha = 0.72f),
                 shape = shape
             )
             .pointerInput(label) {
@@ -470,9 +508,9 @@ private fun TapOverlayButton(
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = if (isActive) Color(0xFF03151B) else Color.White,
             fontSize = fontSizeSp.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.Bold
         )
     }
 }

@@ -6,82 +6,73 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import com.xrezt.javalauncher.data.LauncherPreferences
 import com.xrezt.javalauncher.ui.GamePlayScreen
 import com.xrezt.javalauncher.ui.LauncherHomeScreen
+import com.xrezt.javalauncher.ui.OnyxColors
 import com.xrezt.javalauncher.ui.SettingsScreen
 
-private enum class LauncherScreenRoute {
-    HOME,
-    SETTINGS,
-    GAME
+private enum class AppRoute {
+    LAUNCHER,
+    GAME,
+    IN_GAME_SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
         val initialSettings = LauncherPreferences.load(this)
 
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
-            var currentRoute by remember { mutableStateOf(LauncherScreenRoute.HOME) }
-            var previousRoute by remember { mutableStateOf(LauncherScreenRoute.HOME) }
+            var currentRoute by remember { mutableStateOf(AppRoute.LAUNCHER) }
 
-            val darkScheme = darkColorScheme(
-                primary = Color(0xFF1F6FEB),
-                secondary = Color(0xFF3FB950),
-                background = Color(0xFF0D1117),
-                surface = Color(0xFF161B22)
+            val onyxScheme = darkColorScheme(
+                primary = OnyxColors.Emerald,
+                secondary = OnyxColors.Cyan,
+                background = OnyxColors.BgDark,
+                surface = OnyxColors.Surface
             )
 
-            MaterialTheme(colorScheme = darkScheme) {
+            MaterialTheme(colorScheme = onyxScheme) {
                 when (currentRoute) {
-                    LauncherScreenRoute.HOME -> LauncherHomeScreen(
+                    AppRoute.LAUNCHER -> LauncherHomeScreen(
                         settings = settings,
                         onUpdateSettings = { updated ->
                             settings = updated
                             LauncherPreferences.save(this@MainActivity, updated)
                         },
-                        onOpenSettings = {
-                            previousRoute = LauncherScreenRoute.HOME
-                            currentRoute = LauncherScreenRoute.SETTINGS
-                        },
                         onLaunchGame = {
-                            currentRoute = LauncherScreenRoute.GAME
+                            currentRoute = AppRoute.GAME
                         }
                     )
 
-                    LauncherScreenRoute.SETTINGS -> SettingsScreen(
+                    AppRoute.GAME -> GamePlayScreen(
+                        settings = settings,
+                        onOpenSettings = {
+                            currentRoute = AppRoute.IN_GAME_SETTINGS
+                        },
+                        onExitToLauncher = {
+                            currentRoute = AppRoute.LAUNCHER
+                        }
+                    )
+
+                    AppRoute.IN_GAME_SETTINGS -> SettingsScreen(
                         settings = settings,
                         onUpdateSettings = { updated ->
                             settings = updated
                             LauncherPreferences.save(this@MainActivity, updated)
                         },
                         onBack = {
-                            currentRoute = previousRoute
-                        }
-                    )
-
-                    LauncherScreenRoute.GAME -> GamePlayScreen(
-                        settings = settings,
-                        onOpenSettings = {
-                            previousRoute = LauncherScreenRoute.GAME
-                            currentRoute = LauncherScreenRoute.SETTINGS
-                        },
-                        onExitToLauncher = {
-                            currentRoute = LauncherScreenRoute.HOME
+                            currentRoute = AppRoute.GAME
                         }
                     )
                 }

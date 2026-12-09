@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Hexagon / Isometric Onyx Block -->
+    <!-- Top face (emerald-cyan highlight) -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,24 L78,38 L54,52 L30,38 Z" />
+    <!-- Top inner sheen -->
+    <path
+        android:fillColor="#6EE7B7"
+        android:fillAlpha="0.45"
+        android:pathData="M54,27 L71,37 L54,47 L37,37 Z" />
+    <!-- Left face (deep obsidian slate) -->
+    <path
+        android:fillColor="#111827"
+        android:pathData="M30,38 L54,52 L54,84 L30,70 Z" />
+    <!-- Left accent bevel -->
+    <path
+        android:fillColor="#059669"
+        android:pathData="M30,38 L54,52 L54,58 L30,44 Z" />
+    <!-- Right face (dark gunmetal obsidian) -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M78,38 L54,52 L54,84 L78,70 Z" />
+    <!-- Right accent bevel -->
+    <path
+        android:fillColor="#06B6D4"
+        android:fillAlpha="0.85"
+        android:pathData="M78,38 L54,52 L54,58 L78,44 Z" />
+    <!-- Glowing emerald core diamond in center -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M54,43 L64,54 L54,65 L44,54 Z" />
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M54,48 L59,54 L54,60 L49,54 Z" />
+    <!-- Crisp geometric outer rim -->
+    <path
+        android:strokeColor="#A7F3D0"
+        android:strokeAlpha="0.8"
+        android:strokeWidth="1.6"
+        android:pathData="M54,24 L78,38 L78,70 L54,84 L30,70 L30,38 Z" />
+</vector>
