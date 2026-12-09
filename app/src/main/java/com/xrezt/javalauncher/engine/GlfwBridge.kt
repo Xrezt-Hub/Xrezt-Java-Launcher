@@ -28,7 +28,7 @@ object GlfwKeys {
 }
 
 /**
- * Input bridge between Onyx HUD touch buttons and the native GLFW/LWJGL3 layer.
+ * Input bridge between Onyx HUD touch buttons and the native GLFW/LWJGL3 queue.
  */
 object GlfwBridge {
     private val _activeInputs = MutableStateFlow<Set<String>>(emptySet())
@@ -57,8 +57,20 @@ object GlfwBridge {
         OnyxNativeBridge.sendCursorPos(x, y)
     }
 
+    fun sendCursorDelta(dx: Float, dy: Float) {
+        OnyxNativeBridge.sendCursorDelta(dx, dy)
+    }
+
+    fun sendScroll(xOffset: Double, yOffset: Double) {
+        OnyxNativeBridge.sendScroll(xOffset, yOffset)
+    }
+
     fun sendText(text: String) {
         _lastEvent.value = "IME: $text"
         text.forEach { ch -> OnyxNativeBridge.sendChar(ch.code) }
     }
+
+    fun getFps(): Int = OnyxNativeBridge.getFps()
+
+    fun isGrabbing(): Boolean = OnyxNativeBridge.isGrabbing()
 }

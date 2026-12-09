@@ -1,33 +1,56 @@
 package com.xrezt.javalauncher.engine
 
+import android.content.Context
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.File
 
 /**
- * Low-level JNI bridge into libonyx_runtime.so (OpenJDK JLI_Launch + ANativeWindow + GLFW input).
+ * Low-level JNI bridge into libpojavexec.so (EGL bridge + GLFW input/event-wait +
+ * Bionic LD_LIBRARY_PATH hook + crash/exit hooks + OpenJDK JLI_Launch).
  */
 object OnyxNativeBridge {
     val isNativeLoaded: Boolean = try {
-        System.loadLibrary("onyx_runtime")
+        System.loadLibrary("pojavexec")
         true
     } catch (_: UnsatisfiedLinkError) {
         false
     }
 
     private val _consoleLogs = MutableStateFlow<List<String>>(
-        listOf("[Onyx] Native runtime bridge initialized (loaded=$isNativeLoaded)")
+        listOf("[Onyx] Native engine bridge initialized (libpojavexec loaded=$isNativeLoaded)")
     )
     val consoleLogs: StateFlow<List<String>> = _consoleLogs.asStateFlow()
 
     private val _jvmExitCode = MutableStateFlow<Int?>(null)
     val jvmExitCode: StateFlow<Int?> = _jvmExitCode.asStateFlow()
 
+    fun logFile(context: Context): File {
+        val dir = File(context.filesDir, "logs").apply { mkdirs() }
+        return File(dir, "latest.log")
+    }
+
+    fun readLatestLog(context: Context): String {
+        val f = logFile(context)
+        if (!f.exists() || f.length() == 0L) {
+            return "No session log recorded yet.\nLaunch a version to capture full native & runtime output here."
+        }
+        return runCatching {
+            val text = f.readText()
+            if (text.length > 48_000) text.takeLast(48_000) else text
+        }.getOrElse { "Failed to read latest.log: ${it.message}" }
+    }
+
+    fun clearLatestLog(context: Context) {
+        runCatching { logFile(context).writeText("") }
+    }
+
     fun appendLog(line: String) {
         _consoleLogs.update { prev ->
-            (prev + line).takeLast(120)
+            (prev + line).takeLast(180)
         }
     }
 
@@ -44,7 +67,23 @@ object OnyxNativeBridge {
     @JvmStatic
     fun onJvmExit(code: Int) {
         _jvmExitCode.value = code
-        appendLog("[Onyx] Game process exited with code $code")
+        appendLog("[Onyx] Runtime exited with code $code")
+    }
+
+    fun initLogger(logFilePath: String) {
+        if (isNativeLoaded) {
+            nativeInitLogger(logFilePath)
+        }
+    }
+
+    fun installExitHook() {
+        if (isNativeLoaded) {
+            nativeInstallExitHook()
+        }
+    }
+
+    fun setLdLibraryPath(ldPath: String): Boolean {
+        return if (isNativeLoaded) nativeSetLdLibraryPath(ldPath) else false
     }
 
     fun setEnv(key: String, value: String) {
@@ -65,7 +104,7 @@ object OnyxNativeBridge {
 
     fun launchJvm(jliPath: String, args: Array<String>): Int {
         if (!isNativeLoaded) {
-            appendLog("[Onyx Error] libonyx_runtime.so not loaded on this ABI.")
+            appendLog("[Onyx Error] libpojavexec.so not loaded on this device ABI.")
             return -99
         }
         return nativeLaunchJvm(jliPath, args)
@@ -83,9 +122,30 @@ object OnyxNativeBridge {
         if (isNativeLoaded) nativeSendCursorPos(x, y)
     }
 
+    fun sendCursorDelta(dx: Float, dy: Float) {
+        if (isNativeLoaded) nativeSendCursorDelta(dx, dy)
+    }
+
     fun sendChar(codePoint: Int) {
         if (isNativeLoaded) nativeSendChar(codePoint)
     }
+
+    fun sendScroll(xOffset: Double, yOffset: Double) {
+        if (isNativeLoaded) nativeSendScroll(xOffset, yOffset)
+    }
+
+    fun getFps(): Int = if (isNativeLoaded) nativeGetFps() else 0
+
+    fun isGrabbing(): Boolean = if (isNativeLoaded) nativeIsGrabbing() else false
+
+    @JvmStatic
+    private external fun nativeInitLogger(logFilePath: String)
+
+    @JvmStatic
+    private external fun nativeInstallExitHook()
+
+    @JvmStatic
+    private external fun nativeSetLdLibraryPath(ldPath: String): Boolean
 
     @JvmStatic
     private external fun nativeSetEnv(key: String, value: String)
@@ -109,5 +169,17 @@ object OnyxNativeBridge {
     private external fun nativeSendCursorPos(x: Float, y: Float)
 
     @JvmStatic
+    private external fun nativeSendCursorDelta(dx: Float, dy: Float)
+
+    @JvmStatic
     private external fun nativeSendChar(codePoint: Int)
+
+    @JvmStatic
+    private external fun nativeSendScroll(xOffset: Double, yOffset: Double)
+
+    @JvmStatic
+    private external fun nativeGetFps(): Int
+
+    @JvmStatic
+    private external fun nativeIsGrabbing(): Boolean
 }

@@ -24,7 +24,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -37,19 +36,13 @@ import com.xrezt.javalauncher.engine.GlfwBridge
 import com.xrezt.javalauncher.engine.GlfwKeys
 import com.xrezt.javalauncher.engine.OnyxNativeBridge
 import com.xrezt.javalauncher.runtime.MinecraftProcessLauncher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Live Minecraft viewport (TextureView attached to ANativeWindow + JLI_Launch)
- * with your custom screenshot-matched touch HUD floating on top:
- * - Top-left: Onyx Logo quick-menu button
- * - Top bar: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
- * - Bottom-left 3x3 cluster:
- *      [PRI] [  W  ] [SEC]
- *      [ A ] [SNEAK] [ D ]
- *            [  S  ]
- * - Bottom-right: Circular JUMP button + rounded-square INV button
+ * Live Minecraft viewport (TextureView -> ANativeWindow -> libpojavexec EGL bridge)
+ * with your custom screenshot-matched touch HUD floating on top.
  */
 @Composable
 fun GamePlayScreen(
@@ -57,7 +50,6 @@ fun GamePlayScreen(
     onOpenSettings: () -> Unit,
     onExitToLauncher: () -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val consoleLogs by OnyxNativeBridge.consoleLogs.collectAsState()
     val jvmExitCode by OnyxNativeBridge.jvmExitCode.collectAsState()
@@ -67,10 +59,25 @@ fun GamePlayScreen(
     var sneakToggled by remember { mutableStateOf(false) }
     var showQuickMenu by remember { mutableStateOf(false) }
     var showConsoleOverlay by remember { mutableStateOf(true) }
+    var autoHidConsole by remember { mutableStateOf(false) }
     var showImeInput by remember { mutableStateOf(false) }
     var imeText by remember { mutableStateOf("") }
     var cursorOffset by remember { mutableStateOf(Offset(420f, 220f)) }
     var launchTriggered by remember { mutableStateOf(false) }
+    var fps by remember { mutableIntStateOf(0) }
+
+    // Poll live EGL swap FPS and auto-hide boot log once frames start rendering
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500L)
+            val curFps = GlfwBridge.getFps()
+            fps = curFps
+            if (curFps > 0 && !autoHidConsole) {
+                autoHidConsole = true
+                showConsoleOverlay = false
+            }
+        }
+    }
 
     val dpadSize = (54f * settings.controlScale).dp
     val topBtnHeight = (38f * settings.controlScale).dp
@@ -88,14 +95,16 @@ fun GamePlayScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(mouseEnabled) {
-                    if (mouseEnabled) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        if (mouseEnabled) {
                             cursorOffset = Offset(
                                 x = (cursorOffset.x + dragAmount.x).coerceAtLeast(0f),
                                 y = (cursorOffset.y + dragAmount.y).coerceAtLeast(0f)
                             )
                             GlfwBridge.sendCursorPos(cursorOffset.x, cursorOffset.y)
+                        } else {
+                            GlfwBridge.sendCursorDelta(dragAmount.x, dragAmount.y)
                         }
                     }
                 },
@@ -143,15 +152,15 @@ fun GamePlayScreen(
             }
         )
 
-        // 2. Live Boot / Runtime Console Banner (toggleable from Onyx Quick Menu)
+        // 2. Live Boot / Runtime Console Banner (auto-hides once frames render)
         if (showConsoleOverlay) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .widthIn(max = 520.dp)
-                    .heightIn(max = 190.dp)
+                    .widthIn(max = 540.dp)
+                    .heightIn(max = 210.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xCC080D17))
+                    .background(Color(0xD9080D17))
                     .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -199,39 +208,75 @@ fun GamePlayScreen(
                 }
 
                 if (jvmExitCode != null) {
-                    Text(
-                        text = "Session ended (code $jvmExitCode). Tap top-left Onyx icon to return.",
-                        color = OnyxColors.Amber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Exited (code $jvmExitCode). Full log saved in Logs tab.",
+                            color = OnyxColors.Amber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = onExitToLauncher,
+                            colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Emerald),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Back to Launcher", color = Color(0xFF04140E), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Top-Left Onyx Menu Button (always visible)
-        Box(
+        // 3. Top-Left Onyx Menu Button + Live FPS pill
+        Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 12.dp, top = 8.dp)
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (showQuickMenu) OnyxColors.Emerald.copy(alpha = 0.3f) else Color(0xBB0D131F))
-                .border(
-                    width = 1.2.dp,
-                    color = if (showQuickMenu) OnyxColors.EmeraldBright else Color.White.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        waitForUpOrCancellation()
-                        showQuickMenu = !showQuickMenu
-                    }
-                },
-            contentAlignment = Alignment.Center
+                .padding(start = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OnyxLogo(size = 28.dp)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (showQuickMenu) OnyxColors.Emerald.copy(alpha = 0.3f) else Color(0xBB0D131F))
+                    .border(
+                        width = 1.2.dp,
+                        color = if (showQuickMenu) OnyxColors.EmeraldBright else Color.White.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            waitForUpOrCancellation()
+                            showQuickMenu = !showQuickMenu
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                OnyxLogo(size = 28.dp)
+            }
+
+            if (fps > 0 && hudVisible) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x99080D17))
+                        .border(1.dp, OnyxColors.Emerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "$fps FPS",
+                        color = OnyxColors.EmeraldBright,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         // 4. Top Row Buttons: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME

@@ -49,7 +49,6 @@ fun OnyxLogo(
         val cx = w / 2f
         val cy = h / 2f
 
-        // Ambient emerald glow
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(OnyxColors.Emerald.copy(alpha = 0.35f), Color.Transparent),
@@ -68,7 +67,6 @@ fun OnyxLogo(
         val topLeft = Offset(w * 0.13f, h * 0.29f)
         val center = Offset(cx, cy)
 
-        // Top face
         val topFace = Path().apply {
             moveTo(top.x, top.y)
             lineTo(topRight.x, topRight.y)
@@ -85,7 +83,6 @@ fun OnyxLogo(
             )
         )
 
-        // Left face (obsidian)
         val leftFace = Path().apply {
             moveTo(topLeft.x, topLeft.y)
             lineTo(center.x, center.y)
@@ -95,7 +92,6 @@ fun OnyxLogo(
         }
         drawPath(path = leftFace, color = Color(0xFF0F172A))
 
-        // Left emerald edge stripe
         val leftBevel = Path().apply {
             moveTo(topLeft.x, topLeft.y)
             lineTo(center.x, center.y)
@@ -105,7 +101,6 @@ fun OnyxLogo(
         }
         drawPath(path = leftBevel, color = Color(0xFF059669))
 
-        // Right face (slate obsidian)
         val rightFace = Path().apply {
             moveTo(topRight.x, topRight.y)
             lineTo(center.x, center.y)
@@ -115,7 +110,6 @@ fun OnyxLogo(
         }
         drawPath(path = rightFace, color = Color(0xFF1E293B))
 
-        // Right cyan edge stripe
         val rightBevel = Path().apply {
             moveTo(topRight.x, topRight.y)
             lineTo(center.x, center.y)
@@ -125,7 +119,6 @@ fun OnyxLogo(
         }
         drawPath(path = rightBevel, color = OnyxColors.Cyan)
 
-        // Center glowing diamond core
         val coreOuter = Path().apply {
             moveTo(cx, cy - h * 0.14f)
             lineTo(cx + w * 0.13f, cy)
@@ -144,7 +137,6 @@ fun OnyxLogo(
         }
         drawPath(path = coreInner, color = Color(0xFFD1FAE5))
 
-        // Crisp outer wireframe rim
         val outline = Path().apply {
             moveTo(top.x, top.y)
             lineTo(topRight.x, topRight.y)
@@ -166,6 +158,7 @@ enum class OnyxIconType {
     PLAY,
     VERSIONS,
     SERVERS,
+    LOGS,
     SETTINGS,
     DOWNLOAD,
     CHECK,
@@ -199,7 +192,6 @@ fun OnyxIcon(
             }
 
             OnyxIconType.VERSIONS -> {
-                // Stacked layers icon
                 val topLayer = Path().apply {
                     moveTo(w * 0.50f, h * 0.14f)
                     lineTo(w * 0.88f, h * 0.34f)
@@ -223,14 +215,23 @@ fun OnyxIcon(
             }
 
             OnyxIconType.SERVERS -> {
-                // Globe / network circle
                 drawCircle(color = tint, radius = w * 0.38f, style = stroke)
                 drawLine(tint, Offset(w * 0.12f, h * 0.50f), Offset(w * 0.88f, h * 0.50f), strokeWidth = w * 0.08f)
                 drawLine(tint, Offset(w * 0.50f, h * 0.12f), Offset(w * 0.50f, h * 0.88f), strokeWidth = w * 0.08f)
             }
 
+            OnyxIconType.LOGS -> {
+                // Terminal prompt >_
+                val chevron = Path().apply {
+                    moveTo(w * 0.18f, h * 0.28f)
+                    lineTo(w * 0.44f, h * 0.50f)
+                    lineTo(w * 0.18f, h * 0.72f)
+                }
+                drawPath(chevron, color = tint, style = stroke)
+                drawLine(tint, Offset(w * 0.52f, h * 0.72f), Offset(w * 0.84f, h * 0.72f), strokeWidth = w * 0.10f, cap = StrokeCap.Round)
+            }
+
             OnyxIconType.SETTINGS -> {
-                // Three horizontal sliders
                 drawLine(tint, Offset(w * 0.14f, h * 0.26f), Offset(w * 0.86f, h * 0.26f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
                 drawCircle(tint, radius = w * 0.10f, center = Offset(w * 0.36f, h * 0.26f))
                 drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)

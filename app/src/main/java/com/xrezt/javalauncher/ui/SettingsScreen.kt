@@ -81,7 +81,6 @@ fun SettingsScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Left Column: Engine & Storage
             GlassCard(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -95,7 +94,6 @@ fun SettingsScreen(
                         letterSpacing = 1.sp
                     )
 
-                    // RAM Slider
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -119,10 +117,9 @@ fun SettingsScreen(
                         )
                     }
 
-                    // Renderer Picker
-                    Text("Graphics Renderer", color = OnyxColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("GL4ES", "HolyGL4ES", "Zink").forEach { renderer ->
+                    Text("Graphics Renderer (Auto picks MobileGlues for 1.21+/26.x)", color = OnyxColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Auto", "MobileGlues", "GL4ES", "Zink").forEach { renderer ->
                             val selected = settings.renderer == renderer
                             Box(
                                 modifier = Modifier
@@ -135,14 +132,15 @@ fun SettingsScreen(
                                         RoundedCornerShape(10.dp)
                                     )
                                     .clickable { onUpdateSettings(settings.copy(renderer = renderer)) }
-                                    .padding(vertical = 9.dp),
+                                    .padding(vertical = 8.dp, horizontal = 2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = renderer,
                                     color = if (selected) OnyxColors.EmeraldBright else OnyxColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -175,7 +173,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Right Column: Touch Controls + Live Mini Preview
             GlassCard(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -189,7 +186,6 @@ fun SettingsScreen(
                         letterSpacing = 1.sp
                     )
 
-                    // Live Mini D-Pad Preview
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

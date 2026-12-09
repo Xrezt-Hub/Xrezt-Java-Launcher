@@ -16,12 +16,12 @@ data class LauncherSettings(
     val selectedVersion: String = "1.21.4",
     val serverAddress: String = "",
     val ramMb: Int = 2048,
-    val renderer: String = "GL4ES",
+    val renderer: String = "Auto", // Auto, MobileGlues, GL4ES, Zink
     val controlScale: Float = 1.0f,
     val controlOpacity: Float = 0.80f,
     val sneakToggleMode: Boolean = true,
     val showHudOnStart: Boolean = true,
-    val customLaunchArgs: String = "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions",
+    val customLaunchArgs: String = "-XX:+UseG1GC",
     val savedServers: List<SavedServer> = listOf(
         SavedServer(id = "local-lan", name = "Local Network (LAN)", address = ""),
         SavedServer(id = "demo-smp", name = "Survival SMP", address = "play.example-smp.net:25565")
@@ -60,12 +60,15 @@ object LauncherPreferences {
             }.getOrDefault(defaultSettings.savedServers)
         }
 
+        val savedRenderer = prefs.getString("renderer", defaultSettings.renderer) ?: defaultSettings.renderer
+        val normalizedRenderer = if (savedRenderer == "HolyGL4ES") "MobileGlues" else savedRenderer
+
         return LauncherSettings(
             username = prefs.getString("username", defaultSettings.username) ?: defaultSettings.username,
             selectedVersion = prefs.getString("selectedVersion", defaultSettings.selectedVersion) ?: defaultSettings.selectedVersion,
             serverAddress = prefs.getString("serverAddress", "") ?: "",
             ramMb = prefs.getInt("ramMb", defaultSettings.ramMb),
-            renderer = prefs.getString("renderer", defaultSettings.renderer) ?: defaultSettings.renderer,
+            renderer = normalizedRenderer,
             controlScale = prefs.getFloat("controlScale", defaultSettings.controlScale),
             controlOpacity = prefs.getFloat("controlOpacity", defaultSettings.controlOpacity),
             sneakToggleMode = prefs.getBoolean("sneakToggleMode", defaultSettings.sneakToggleMode),
@@ -101,7 +104,7 @@ object LauncherPreferences {
             putBoolean("showHudOnStart", settings.showHudOnStart)
             putString("customLaunchArgs", settings.customLaunchArgs)
             putString("savedServers", serversJson.toString())
-            apply()
+            commit()
         }
     }
 }

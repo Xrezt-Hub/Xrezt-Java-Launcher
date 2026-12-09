@@ -1,5 +1,8 @@
 package com.xrezt.javalauncher.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,6 +32,7 @@ import com.xrezt.javalauncher.downloader.DownloadProgress
 import com.xrezt.javalauncher.downloader.ManifestResult
 import com.xrezt.javalauncher.downloader.MinecraftFileDownloader
 import com.xrezt.javalauncher.downloader.VersionEntry
+import com.xrezt.javalauncher.engine.OnyxNativeBridge
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -35,12 +40,14 @@ enum class SidebarTab(val label: String, val icon: OnyxIconType) {
     PLAY("Play", OnyxIconType.PLAY),
     VERSIONS("Versions", OnyxIconType.VERSIONS),
     SERVERS("Servers", OnyxIconType.SERVERS),
+    LOGS("Logs", OnyxIconType.LOGS),
     SETTINGS("Settings", OnyxIconType.SETTINGS)
 }
 
 @Composable
 fun LauncherHomeScreen(
     settings: LauncherSettings,
+    resumeSignal: Int = 0,
     initialTab: SidebarTab = SidebarTab.PLAY,
     onUpdateSettings: (LauncherSettings) -> Unit,
     onLaunchGame: () -> Unit
@@ -51,8 +58,10 @@ fun LauncherHomeScreen(
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf(DownloadProgress()) }
-    var installedIds by remember { mutableStateOf(MinecraftFileDownloader.getInstalledVersionIds(context)) }
-    var installedStatus by remember(settings.selectedVersion, installedIds) {
+    var installedIds by remember(resumeSignal) {
+        mutableStateOf(MinecraftFileDownloader.getInstalledVersionIds(context))
+    }
+    var installedStatus by remember(settings.selectedVersion, installedIds, resumeSignal) {
         mutableStateOf(MinecraftFileDownloader.inspectVersion(context, settings.selectedVersion))
     }
 
@@ -159,6 +168,8 @@ fun LauncherHomeScreen(
                     }
                 )
 
+                SidebarTab.LOGS -> LogsViewerTab(resumeSignal = resumeSignal)
+
                 SidebarTab.SETTINGS -> SettingsScreen(
                     settings = settings,
                     onUpdateSettings = onUpdateSettings,
@@ -184,7 +195,7 @@ private fun OnyxSidebar(
             .fillMaxHeight()
             .background(OnyxColors.Sidebar)
             .border(width = 1.dp, color = OnyxColors.Border)
-            .padding(vertical = 14.dp, horizontal = 10.dp),
+            .padding(vertical = 12.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -192,11 +203,11 @@ private fun OnyxSidebar(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            OnyxLogo(size = 44.dp)
+            OnyxLogo(size = 40.dp)
             Text(
                 text = "ONYX",
                 color = OnyxColors.TextPrimary,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = 2.sp
             )
@@ -218,8 +229,10 @@ private fun OnyxSidebar(
         }
 
         Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
         ) {
             SidebarTab.entries.forEach { tab ->
                 val selected = tab == activeTab
@@ -236,27 +249,27 @@ private fun OnyxSidebar(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(bg)
                         .border(
                             width = if (selected) 1.dp else 0.dp,
                             color = if (selected) OnyxColors.Emerald.copy(alpha = 0.65f) else Color.Transparent,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp)
                         )
                         .clickable { onSelectTab(tab) }
-                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                        .padding(vertical = 7.dp, horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     OnyxIcon(
                         type = tab.icon,
                         tint = if (selected) OnyxColors.EmeraldBright else OnyxColors.TextSecondary,
-                        size = 18.dp
+                        size = 16.dp
                     )
                     Text(
                         text = tab.label,
                         color = if (selected) OnyxColors.TextPrimary else OnyxColors.TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
@@ -264,11 +277,102 @@ private fun OnyxSidebar(
         }
 
         Text(
-            text = "v3.0",
+            text = "v3.1",
             color = OnyxColors.TextMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
+    }
+}
+
+@Composable
+private fun LogsViewerTab(resumeSignal: Int) {
+    val context = LocalContext.current
+    var logText by remember(resumeSignal) {
+        mutableStateOf(OnyxNativeBridge.readLatestLog(context))
+    }
+    var copiedNotice by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "LATEST ENGINE LOG",
+                    color = OnyxColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = "Persistent native & crash output from ${OnyxNativeBridge.logFile(context).name}",
+                    color = OnyxColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        logText = OnyxNativeBridge.readLatestLog(context)
+                        copiedNotice = false
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Refresh", color = OnyxColors.CyanBright, fontSize = 11.sp)
+                }
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Onyx latest.log", logText))
+                        copiedNotice = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Emerald),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        if (copiedNotice) "Copied!" else "Copy Log",
+                        color = Color(0xFF04140E),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        OnyxNativeBridge.clearLatestLog(context)
+                        logText = OnyxNativeBridge.readLatestLog(context)
+                        copiedNotice = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, OnyxColors.Crimson.copy(alpha = 0.6f))
+                ) {
+                    Text("Clear", color = OnyxColors.Crimson, fontSize = 11.sp)
+                }
+            }
+        }
+
+        GlassCard(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val scrollState = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+            ) {
+                Text(
+                    text = logText,
+                    color = OnyxColors.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
     }
 }
 
@@ -288,7 +392,6 @@ private fun PlayDashboardTab(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Left Column: Hero Banner + Player Profile
         Column(
             modifier = Modifier
                 .weight(1.15f)
@@ -444,7 +547,6 @@ private fun PlayDashboardTab(
             }
         }
 
-        // Right Column: File Installer & Launch Dock
         Column(
             modifier = Modifier
                 .weight(0.95f)
@@ -482,7 +584,10 @@ private fun PlayDashboardTab(
                     }
 
                     StatusCheckPill("Client & Libraries (${settings.selectedVersion})", installedStatus.hasClientJar || downloadProgress.clientJarReady)
-                    StatusCheckPill("ARM64 Runtime + LWJGL3 + ${settings.renderer}", installedStatus.hasRuntime || downloadProgress.runtimeReady)
+                    StatusCheckPill(
+                        "ARM64 Runtime ${installedStatus.requiredRuntimeMajor} + LWJGL ${installedStatus.requiredLwjgl}",
+                        installedStatus.hasRuntime || downloadProgress.runtimeReady
+                    )
 
                     if (isDownloading || downloadProgress.fraction > 0f || downloadProgress.error != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

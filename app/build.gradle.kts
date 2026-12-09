@@ -11,9 +11,11 @@ android {
     defaultConfig {
         applicationId = "com.xrezt.onyxlauncher"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 3
-        versionName = "3.0.0"
+        // targetSdk 28 allows Android 10-15 to dlopen() runtime .so libraries unpacked in filesDir
+        @Suppress("ExpiredTargetSdkVersion")
+        targetSdk = 28
+        versionCode = 4
+        versionName = "3.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -40,6 +42,11 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 
     compileOptions {

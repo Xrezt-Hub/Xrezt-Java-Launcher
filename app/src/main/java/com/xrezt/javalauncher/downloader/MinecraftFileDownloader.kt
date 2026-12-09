@@ -58,6 +58,7 @@ data class InstalledVersionStatus(
     val hasClientJar: Boolean,
     val hasRuntime: Boolean,
     val requiredRuntimeMajor: Int,
+    val requiredLwjgl: String,
     val totalSizeMb: Double
 ) {
     val isReady: Boolean get() = hasVersionJson && hasClientJar && hasRuntime
@@ -94,24 +95,27 @@ object MinecraftFileDownloader {
         val verDir = File(baseDir, "versions/$versionId")
         val jsonFile = File(verDir, "$versionId.json")
         val jarFile = File(verDir, "$versionId.jar")
-        val major = if (jsonFile.exists()) {
+        val jsonText = if (jsonFile.exists()) runCatching { jsonFile.readText() }.getOrNull() else null
+        val major = if (jsonText != null) {
             runCatching {
-                JSONObject(jsonFile.readText())
+                JSONObject(jsonText)
                     .optJSONObject("javaVersion")
                     ?.optInt("majorVersion", 8) ?: 8
             }.getOrDefault(8)
         } else {
-            21
+            if (versionId.startsWith("26.") || versionId.startsWith("27.")) 25 else 21
         }
         val normalizedMajor = RuntimeManager.normalizeJavaMajor(major)
+        val lwjglVersion = RuntimeManager.detectLwjglVersion(versionId, jsonText)
         val mcBytes = baseDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         val rtBytes = RuntimeManager.runtimesDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
         return InstalledVersionStatus(
             versionId = versionId,
             hasVersionJson = jsonFile.exists() && jsonFile.length() > 0,
             hasClientJar = jarFile.exists() && jarFile.length() > 0,
-            hasRuntime = RuntimeManager.isRuntimeReady(context, normalizedMajor),
+            hasRuntime = RuntimeManager.isRuntimeReady(context, normalizedMajor, lwjglVersion),
             requiredRuntimeMajor = normalizedMajor,
+            requiredLwjgl = lwjglVersion,
             totalSizeMb = (mcBytes + rtBytes) / (1024.0 * 1024.0)
         )
     }
@@ -190,7 +194,7 @@ object MinecraftFileDownloader {
 
     /**
      * Downloads version metadata, client JAR, required libraries, game assets,
-     * and the matching ARM64 runtime + LWJGL3 + OpenGL renderer onto mobile storage.
+     * and the matching ARM64 runtime + LWJGL (3.3.3 or 3.4.1) + Renderers onto mobile storage.
      */
     suspend fun downloadVersionFiles(
         context: Context,
@@ -221,6 +225,7 @@ object MinecraftFileDownloader {
             File(versionDir, "$versionId.json").writeText(versionMetaText)
             val versionMeta = JSONObject(versionMetaText)
             val requiredRuntimeMajor = versionMeta.optJSONObject("javaVersion")?.optInt("majorVersion", 8) ?: 8
+            val requiredLwjgl = RuntimeManager.detectLwjglVersion(versionId, versionMetaText)
             progress = progress.copy(versionJsonReady = true, fraction = 0.12f)
             onProgress(progress)
 
@@ -328,10 +333,11 @@ object MinecraftFileDownloader {
                 }
             }
 
-            // 4. Install Android ARM64 Runtime + LWJGL3 + OpenGL Renderer
+            // 4. Install Android ARM64 Runtime + LWJGL (3.3.3/3.4.1) + Renderers
             RuntimeManager.ensureRuntimeInstalled(
                 context = context,
-                majorVersion = requiredRuntimeMajor
+                majorVersion = requiredRuntimeMajor,
+                lwjglVersion = requiredLwjgl
             ) { rtFrac, rtStatus ->
                 val combined = 0.72f + (0.28f * rtFrac)
                 progress = progress.copy(
@@ -345,7 +351,7 @@ object MinecraftFileDownloader {
                 progress.copy(
                     fraction = 1f,
                     runtimeReady = true,
-                    status = "Ready! Minecraft $versionId & mobile runtime installed.",
+                    status = "Ready! Minecraft $versionId (LWJGL $requiredLwjgl) installed.",
                     error = null
                 )
             )

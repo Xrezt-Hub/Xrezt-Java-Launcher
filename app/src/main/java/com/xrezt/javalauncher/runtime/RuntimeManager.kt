@@ -13,9 +13,9 @@ import java.net.URL
 import java.util.zip.ZipInputStream
 
 /**
- * Downloads and unpacks Android ARM64 OpenJDK runtimes (JRE 8, 17, 21, 25),
- * patched LWJGL3 jars/natives, OpenGL renderers (GL4ES / MobileGlues / Zink),
- * OpenAL Soft, and Caciocavallo AWT bridge onto mobile storage.
+ * Downloads and unpacks Android ARM64 runtimes (JRE 8, 17, 21, 25),
+ * Android-patched LWJGL 3.3.3 & 3.4.1 jars/natives, OpenGL renderers
+ * (MobileGlues, GL4ES, Zink/OSMesa), OpenAL Soft, and Caciocavallo AWT bridge.
  */
 object RuntimeManager {
     private const val ZALITH_RAW =
@@ -23,17 +23,20 @@ object RuntimeManager {
     private const val OPENJDK_RELEASE =
         "https://github.com/aaaapai/android-openjdk-build/releases/download/20260223"
 
+    const val LWJGL_333 = "3.3.3"
+    const val LWJGL_341 = "3.4.1"
+
     fun runtimesDir(context: Context): File =
         File(context.filesDir, "runtimes").apply { mkdirs() }
 
     fun jreDir(context: Context, majorVersion: Int): File =
-        File(runtimesDir(context), "jre-$majorVersion")
+        File(runtimesDir(context), "jre-${normalizeJavaMajor(majorVersion)}")
 
-    fun lwjglDir(context: Context): File =
-        File(runtimesDir(context), "lwjgl").apply { mkdirs() }
+    fun lwjglDir(context: Context, lwjglVersion: String): File =
+        File(runtimesDir(context), "lwjgl-$lwjglVersion").apply { mkdirs() }
 
-    fun lwjglNativesDir(context: Context): File =
-        File(runtimesDir(context), "lwjgl-natives").apply { mkdirs() }
+    fun lwjglNativesDir(context: Context, lwjglVersion: String): File =
+        File(runtimesDir(context), "lwjgl-natives-$lwjglVersion").apply { mkdirs() }
 
     fun renderersDir(context: Context): File =
         File(runtimesDir(context), "renderers").apply { mkdirs() }
@@ -48,29 +51,76 @@ object RuntimeManager {
         else -> 25
     }
 
+    /**
+     * Detects whether a Minecraft version requires LWJGL 3.4.1 (e.g. 26.x / 1.21.9+) or LWJGL 3.3.3.
+     */
+    fun detectLwjglVersion(versionId: String, versionJsonText: String? = null): String {
+        if (versionJsonText != null && versionJsonText.contains("org.lwjgl:lwjgl:3.4")) {
+            return LWJGL_341
+        }
+        val clean = versionId.trim()
+        if (clean.startsWith("26.") || clean.startsWith("27.") || clean.startsWith("25w") || clean.startsWith("26w")) {
+            return LWJGL_341
+        }
+        return LWJGL_333
+    }
+
+    fun prefersMobileGlues(versionId: String, lwjglVersion: String): Boolean {
+        if (lwjglVersion == LWJGL_341) return true
+        val clean = versionId.trim()
+        return clean.startsWith("1.21") || clean.startsWith("26.") || clean.startsWith("25w") || clean.startsWith("26w")
+    }
+
     fun findLibJli(context: Context, majorVersion: Int): File? {
-        val dir = jreDir(context, normalizeJavaMajor(majorVersion))
+        val dir = jreDir(context, majorVersion)
         if (!dir.exists()) return null
         return dir.walkTopDown().firstOrNull { it.isFile && it.name == "libjli.so" }
     }
 
+    fun findLibJvm(context: Context, majorVersion: Int): File? {
+        val dir = jreDir(context, majorVersion)
+        if (!dir.exists()) return null
+        return dir.walkTopDown().firstOrNull { it.isFile && it.name == "libjvm.so" }
+    }
+
     fun findJavaHome(context: Context, majorVersion: Int): File? {
-        val dir = jreDir(context, normalizeJavaMajor(majorVersion))
+        val dir = jreDir(context, majorVersion)
         if (!dir.exists()) return null
         val javaBin = dir.walkTopDown().firstOrNull { it.isFile && it.name == "java" && it.parentFile?.name == "bin" }
         return javaBin?.parentFile?.parentFile ?: dir
     }
 
-    fun isRuntimeReady(context: Context, majorVersion: Int): Boolean {
+    fun findRendererLibrary(context: Context, resolvedRenderer: String): File? {
+        val dir = renderersDir(context)
+        val libs = dir.listFiles()?.filter { it.isFile && it.extension == "so" }.orEmpty()
+        return when (resolvedRenderer) {
+            "MobileGlues" -> libs.firstOrNull { it.name.contains("mobileglues", ignoreCase = true) }
+                ?: libs.firstOrNull { it.name.contains("gl4es", ignoreCase = true) }
+            "Zink" -> libs.firstOrNull { it.name.contains("OSMesa", ignoreCase = true) }
+                ?: libs.firstOrNull { it.name.contains("gl4es", ignoreCase = true) }
+            else -> libs.firstOrNull { it.name.contains("gl4es", ignoreCase = true) }
+                ?: libs.firstOrNull { it.name.contains("mobileglues", ignoreCase = true) }
+        }
+    }
+
+    fun isRuntimeReady(
+        context: Context,
+        majorVersion: Int,
+        lwjglVersion: String = LWJGL_333
+    ): Boolean {
         val hasJli = findLibJli(context, majorVersion) != null
-        val hasLwjgl = File(lwjglDir(context), "lwjgl-3.3.3-merged-modules.jar").exists()
-        val hasRenderer = File(renderersDir(context), "libgl4es_114.so").exists()
-        return hasJli && hasLwjgl && hasRenderer
+        val lwjglFolder = lwjglDir(context, lwjglVersion)
+        val hasLwjglCore = File(lwjglFolder, "lwjgl.jar").exists() &&
+            File(lwjglFolder, "lwjgl-$lwjglVersion-merged-modules.jar").exists()
+        val hasLwjglNatives = File(lwjglNativesDir(context, lwjglVersion), "liblwjgl.so").exists()
+        val hasRenderer = findRendererLibrary(context, "GL4ES") != null
+        return hasJli && hasLwjglCore && hasLwjglNatives && hasRenderer
     }
 
     suspend fun ensureRuntimeInstalled(
         context: Context,
         majorVersion: Int,
+        lwjglVersion: String = LWJGL_333,
         onProgress: (Float, String) -> Unit
     ) = withContext(Dispatchers.IO) {
         val normalized = normalizeJavaMajor(majorVersion)
@@ -78,58 +128,58 @@ object RuntimeManager {
         val tmpDir = File(context.cacheDir, "onyx_runtime_tmp").apply { mkdirs() }
 
         try {
-            // 1. Install OpenJDK JRE (8, 17, 21, or 25)
+            // 1. Install Android ARM64 OpenJDK Runtime (8, 17, 21, or 25)
             if (findLibJli(context, normalized) == null) {
                 targetJre.deleteRecursively()
                 targetJre.mkdirs()
 
                 when (normalized) {
                     8 -> {
-                        onProgress(0.08f, "Downloading OpenJDK 8 universal runtime...")
+                        onProgress(0.08f, "Downloading Runtime 8 universal...")
                         val uni = File(tmpDir, "jre8-universal.tar.xz")
                         downloadFile("$ZALITH_RAW/src/main/assets/runtimes/jre-8/universal.tar.xz", uni)
-                        onProgress(0.22f, "Extracting OpenJDK 8 core...")
+                        onProgress(0.20f, "Extracting Runtime 8 core...")
                         extractTarXz(uni, targetJre)
                         uni.delete()
 
-                        onProgress(0.32f, "Downloading OpenJDK 8 ARM64 binaries...")
+                        onProgress(0.30f, "Downloading Runtime 8 ARM64...")
                         val bin = File(tmpDir, "jre8-arm64.tar.xz")
                         downloadFile("$ZALITH_RAW/src/main/assets/runtimes/jre-8/bin-arm64.tar.xz", bin)
-                        onProgress(0.44f, "Extracting OpenJDK 8 ARM64...")
+                        onProgress(0.42f, "Extracting Runtime 8 ARM64...")
                         extractTarXz(bin, targetJre)
                         bin.delete()
                     }
 
                     17 -> {
-                        onProgress(0.08f, "Downloading OpenJDK 17 universal runtime...")
+                        onProgress(0.08f, "Downloading Runtime 17 universal...")
                         val uni = File(tmpDir, "jre17-universal.tar.xz")
                         downloadFile("$ZALITH_RAW/src/main/assets/runtimes/jre-17/universal.tar.xz", uni)
-                        onProgress(0.22f, "Extracting OpenJDK 17 core...")
+                        onProgress(0.20f, "Extracting Runtime 17 core...")
                         extractTarXz(uni, targetJre)
                         uni.delete()
 
-                        onProgress(0.32f, "Downloading OpenJDK 17 ARM64 binaries...")
+                        onProgress(0.30f, "Downloading Runtime 17 ARM64...")
                         val bin = File(tmpDir, "jre17-arm64.tar.xz")
                         downloadFile("$ZALITH_RAW/src/main/assets/runtimes/jre-17/bin-arm64.tar.xz", bin)
-                        onProgress(0.44f, "Extracting OpenJDK 17 ARM64...")
+                        onProgress(0.42f, "Extracting Runtime 17 ARM64...")
                         extractTarXz(bin, targetJre)
                         bin.delete()
                     }
 
                     21 -> {
-                        onProgress(0.10f, "Downloading OpenJDK 21 ARM64 runtime...")
+                        onProgress(0.10f, "Downloading Runtime 21 ARM64...")
                         val pkg = File(tmpDir, "jre21-arm64.tar.xz")
                         downloadFile("$OPENJDK_RELEASE/jre21-arm64-20260223-release.tar.xz", pkg)
-                        onProgress(0.35f, "Unpacking OpenJDK 21 ARM64...")
+                        onProgress(0.34f, "Unpacking Runtime 21 ARM64...")
                         extractTarXz(pkg, targetJre)
                         pkg.delete()
                     }
 
                     else -> {
-                        onProgress(0.10f, "Downloading OpenJDK 25 ARM64 runtime...")
+                        onProgress(0.10f, "Downloading Runtime 25 ARM64...")
                         val pkg = File(tmpDir, "jre25-arm64.tar.xz")
                         downloadFile("$OPENJDK_RELEASE/jre25-arm64-20260223-release.tar.xz", pkg)
-                        onProgress(0.35f, "Unpacking OpenJDK 25 ARM64...")
+                        onProgress(0.34f, "Unpacking Runtime 25 ARM64...")
                         extractTarXz(pkg, targetJre)
                         pkg.delete()
                     }
@@ -137,43 +187,55 @@ object RuntimeManager {
                 markExecutables(targetJre)
             }
 
-            // 2. Install Android-patched LWJGL 3.3.3 jars + native .so libraries
-            val lwjgl = lwjglDir(context)
-            val lwjglNatives = lwjglNativesDir(context)
-            val lwjglJars = listOf(
-                "lwjgl-3.3.3-merged-modules.jar",
-                "lwjgl-lwjglx.jar",
-                "lwjgl-openal.jar",
-                "lwjgl-stb.jar",
-                "lwjgl-tinyfd.jar"
-            )
-            onProgress(0.55f, "Installing LWJGL3 mobile runtime jars...")
-            for (jarName in lwjglJars) {
-                val out = File(lwjgl, jarName)
-                if (!out.exists() || out.length() == 0L) {
-                    downloadFile("$ZALITH_RAW/src/main/assets/app_runtime/lwjgl/3.3.3/$jarName", out)
+            // 2. Install Android-patched LWJGL (3.3.3 or 3.4.1) jars + native .so libraries
+            val lwjgl = lwjglDir(context, lwjglVersion)
+            val lwjglNatives = lwjglNativesDir(context, lwjglVersion)
+            val lwjglJars = buildList {
+                add("lwjgl.jar")
+                add("lwjgl-$lwjglVersion-merged-modules.jar")
+                add("lwjgl-lwjglx.jar")
+                add("lwjgl-openal.jar")
+                add("lwjgl-stb.jar")
+                add("lwjgl-tinyfd.jar")
+                add("lwjgl-freetype.jar")
+                add("lwjgl-nanovg.jar")
+                add("lwjgl-shaderc.jar")
+                add("lwjgl-spvc.jar")
+                add("lwjgl-vma.jar")
+                if (lwjglVersion == LWJGL_341) {
+                    add("lwjgl-spng.jar")
                 }
             }
 
-            if (lwjglNatives.listFiles().isNullOrEmpty()) {
-                onProgress(0.68f, "Extracting LWJGL3 ARM64 natives...")
-                val aar = File(tmpDir, "lwjgl-natives.aar")
-                downloadFile("$ZALITH_RAW/libs/lwjgl-3.3.3-natives-release.aar", aar)
+            onProgress(0.52f, "Installing LWJGL $lwjglVersion jars...")
+            lwjglJars.forEachIndexed { idx, jarName ->
+                val out = File(lwjgl, jarName)
+                if (!out.exists() || out.length() == 0L) {
+                    downloadFile("$ZALITH_RAW/src/main/assets/app_runtime/lwjgl/$lwjglVersion/$jarName", out)
+                }
+                val frac = 0.52f + (0.14f * ((idx + 1).toFloat() / lwjglJars.size.toFloat()))
+                onProgress(frac, "LWJGL $lwjglVersion (${idx + 1}/${lwjglJars.size})...")
+            }
+
+            if (!File(lwjglNatives, "liblwjgl.so").exists()) {
+                onProgress(0.68f, "Extracting LWJGL $lwjglVersion ARM64 natives...")
+                val aar = File(tmpDir, "lwjgl-$lwjglVersion-natives.aar")
+                downloadFile("$ZALITH_RAW/libs/lwjgl-$lwjglVersion-natives-release.aar", aar)
                 extractAarJniLibs(aar, lwjglNatives)
                 aar.delete()
             }
 
-            // 3. Install OpenGL Renderers (GL4ES + MobileGlues + OSMesa/Zink) + OpenAL
+            // 3. Install Renderers (MobileGlues + GL4ES + OSMesa/Zink) + OpenAL Soft
             val renderers = renderersDir(context)
             val gl4es = File(renderers, "libgl4es_114.so")
             if (!gl4es.exists() || gl4es.length() == 0L) {
-                onProgress(0.76f, "Downloading GL4ES OpenGL renderer...")
+                onProgress(0.75f, "Downloading GL4ES renderer...")
                 downloadFile("$ZALITH_RAW/src/main/jniLibs/arm64-v8a/libgl4es_114.so", gl4es)
             }
 
-            val mgMarker = File(renderers, ".mobileglues_ready")
+            val mgMarker = File(renderers, ".mobileglues_v2_ready")
             if (!mgMarker.exists()) {
-                onProgress(0.83f, "Installing MobileGlues renderer (1.21+ / 26.x)...")
+                onProgress(0.81f, "Installing MobileGlues renderer (1.21+ / 26.x)...")
                 val mgAar = File(tmpDir, "mobileglues.aar")
                 downloadFile("$ZALITH_RAW/libs/MobileGlues-release.aar", mgAar)
                 extractAarJniLibs(mgAar, renderers)
@@ -183,13 +245,13 @@ object RuntimeManager {
 
             val osmesa = File(renderers, "libOSMesa_2121.so")
             if (!osmesa.exists() || osmesa.length() == 0L) {
-                onProgress(0.90f, "Downloading Zink / OSMesa renderer...")
+                onProgress(0.88f, "Downloading Zink / OSMesa renderer...")
                 downloadFile("$ZALITH_RAW/src/main/jniLibs/arm64-v8a/libOSMesa_2121.so", osmesa)
             }
 
             val openal = File(renderers, "libopenal.so")
             if (!openal.exists() || openal.length() == 0L) {
-                onProgress(0.94f, "Installing OpenAL audio engine...")
+                onProgress(0.92f, "Installing OpenAL Soft audio...")
                 val oalAar = File(tmpDir, "openal.aar")
                 downloadFile("$ZALITH_RAW/libs/openal-soft-release.aar", oalAar)
                 extractAarJniLibs(oalAar, renderers)
@@ -200,7 +262,7 @@ object RuntimeManager {
             val comp = componentsDir(context)
             val patcher = File(comp, "MioLibPatcher.jar")
             if (!patcher.exists() || patcher.length() == 0L) {
-                onProgress(0.97f, "Installing runtime compatibility patches...")
+                onProgress(0.96f, "Installing runtime compatibility patches...")
                 downloadFile("$ZALITH_RAW/src/main/assets/components/launcher/MioLibPatcher.jar", patcher)
             }
             val cacio8Dir = File(comp, "cacio8").apply { mkdirs() }
@@ -228,7 +290,7 @@ object RuntimeManager {
 
             markExecutables(renderers)
             markExecutables(lwjglNatives)
-            onProgress(1.0f, "OpenJDK $normalized + LWJGL3 + Renderers ready!")
+            onProgress(1.0f, "Runtime $normalized + LWJGL $lwjglVersion + Renderers ready!")
         } finally {
             tmpDir.deleteRecursively()
         }
