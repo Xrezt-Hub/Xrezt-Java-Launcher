@@ -13,3 +13,8 @@ Android Minecraft launcher built from scratch with Kotlin, Jetpack Compose, and 
   - Top utility bar: `ESC`, `F3`, `F5`, `T`, `TAB`, `Q`, `MOUSE`, `HUD`, `IME`
   - Left 3×3 cluster: `PRI` / `W` / `SEC`, `A` / `SNEAK` / `D`, `S`
   - Right cluster: Circular `JUMP` + rounded-square `INV`
+
+## License & Copyright
+**Copyright © 2026 Xrezt-Hub. All Rights Reserved.**
+
+This project is proprietary software. No permission is granted to copy, modify, distribute, or create derivative works from this repository without express written permission from the author. See the [LICENSE](LICENSE) file for full terms.
