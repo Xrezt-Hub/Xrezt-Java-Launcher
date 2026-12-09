@@ -56,7 +56,6 @@ fun LauncherHomeScreen(
         mutableStateOf(MinecraftFileDownloader.inspectVersion(context, settings.selectedVersion))
     }
 
-    // Live Mojang catalog (oldest rd-132211 -> newest available right now)
     var manifest by remember { mutableStateOf<ManifestResult?>(null) }
     var isLoadingManifest by remember { mutableStateOf(false) }
     var manifestError by remember { mutableStateOf<String?>(null) }
@@ -99,14 +98,12 @@ fun LauncherHomeScreen(
             .fillMaxSize()
             .background(backgroundBrush)
     ) {
-        // Left Glass Navigation Rail
         OnyxSidebar(
             activeTab = activeTab,
             onSelectTab = { activeTab = it },
             versionBadge = settings.selectedVersion
         )
 
-        // Main Content Viewport
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -191,7 +188,6 @@ private fun OnyxSidebar(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Brand Logo Header
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -221,7 +217,6 @@ private fun OnyxSidebar(
             }
         }
 
-        // Navigation Items
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -268,9 +263,8 @@ private fun OnyxSidebar(
             }
         }
 
-        // Version Footer
         Text(
-            text = "v2.0",
+            text = "v3.0",
             color = OnyxColors.TextMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
@@ -302,7 +296,6 @@ private fun PlayDashboardTab(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Hero Banner Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -337,7 +330,7 @@ private fun PlayDashboardTab(
                                 text = if (latestRelease != null)
                                     "All versions live • Latest $latestRelease"
                                 else
-                                    "Custom Mobile Controls • Multiplayer Ready",
+                                    "Native Runtime • Multiplayer Ready",
                                 color = OnyxColors.EmeraldBright,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -345,7 +338,6 @@ private fun PlayDashboardTab(
                         }
                     }
 
-                    // Active Version Pill Button
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -367,7 +359,6 @@ private fun PlayDashboardTab(
                 }
             }
 
-            // Player Identity & Quick Multiplayer Card
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -407,7 +398,6 @@ private fun PlayDashboardTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Stylized Pixel Avatar Badge
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
@@ -462,16 +452,15 @@ private fun PlayDashboardTab(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Mobile File Downloader Card
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "GAME FILES",
+                            text = "GAME & RUNTIME FILES",
                             color = OnyxColors.EmeraldBright,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -492,12 +481,8 @@ private fun PlayDashboardTab(
                         }
                     }
 
-                    StatusCheckPill("Metadata (${settings.selectedVersion}.json)", installedStatus.hasVersionJson || downloadProgress.versionJsonReady)
-                    StatusCheckPill("Client Package (${settings.selectedVersion}.jar)", installedStatus.hasClientJar || downloadProgress.clientJarReady)
-                    StatusCheckPill(
-                        "Libraries & Asset Index",
-                        (downloadProgress.librariesTotal > 0 && downloadProgress.librariesDownloaded == downloadProgress.librariesTotal) || installedStatus.isReady
-                    )
+                    StatusCheckPill("Client & Libraries (${settings.selectedVersion})", installedStatus.hasClientJar || downloadProgress.clientJarReady)
+                    StatusCheckPill("ARM64 Runtime + LWJGL3 + ${settings.renderer}", installedStatus.hasRuntime || downloadProgress.runtimeReady)
 
                     if (isDownloading || downloadProgress.fraction > 0f || downloadProgress.error != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -536,9 +521,9 @@ private fun PlayDashboardTab(
                         ) {
                             OnyxIcon(OnyxIconType.DOWNLOAD, OnyxColors.EmeraldBright, size = 16.dp)
                             Text(
-                                text = if (isDownloading) "Downloading..."
+                                text = if (isDownloading) "Installing..."
                                 else if (installedStatus.isReady) "Verify / Re-Download ${settings.selectedVersion}"
-                                else "Download ${settings.selectedVersion} Files",
+                                else "Download ${settings.selectedVersion} & Runtime",
                                 color = OnyxColors.EmeraldBright,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -548,7 +533,6 @@ private fun PlayDashboardTab(
                 }
             }
 
-            // Quick Specs Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -558,7 +542,6 @@ private fun PlayDashboardTab(
                 MetricTile("SNEAK", if (settings.sneakToggleMode) "Toggle" else "Hold", OnyxColors.Amber, Modifier.weight(1f))
             }
 
-            // Glowing Gradient PLAY Button
             val playEnabled = settings.username.length >= 3 && !isDownloading
             Box(
                 modifier = Modifier
@@ -586,9 +569,9 @@ private fun PlayDashboardTab(
                     )
                     Text(
                         text = if (installedStatus.isReady)
-                            "LAUNCH  ${settings.selectedVersion}"
+                            "PLAY  ${settings.selectedVersion}"
                         else
-                            "OPEN  PLAY  HUD  (${settings.selectedVersion})",
+                            "INSTALL  &  PLAY  ${settings.selectedVersion}",
                         color = if (playEnabled) Color(0xFF031510) else OnyxColors.TextMuted,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Black,
@@ -613,7 +596,7 @@ private fun VersionsBrowserTab(
     onSelectAndDownload: (VersionEntry) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var activeFilter by remember { mutableStateOf("release") } // "all", "release", "snapshot", "old_beta", "old_alpha"
+    var activeFilter by remember { mutableStateOf("release") }
     var oldestFirst by remember { mutableStateOf(false) }
 
     val filteredVersions = remember(manifest, searchQuery, activeFilter, oldestFirst) {
@@ -630,7 +613,6 @@ private fun VersionsBrowserTab(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header + Search + Sort Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -659,7 +641,6 @@ private fun VersionsBrowserTab(
                 modifier = Modifier.weight(1.2f)
             )
 
-            // Sort Oldest <-> Newest Pill
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -680,7 +661,6 @@ private fun VersionsBrowserTab(
             }
         }
 
-        // Category Filter Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -719,7 +699,6 @@ private fun VersionsBrowserTab(
             }
         }
 
-        // Versions List
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 isLoading -> {
@@ -878,7 +857,6 @@ private fun ServersManagerTab(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Left: Add Server Form
         GlassCard(modifier = Modifier.weight(0.85f).fillMaxHeight()) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -931,7 +909,6 @@ private fun ServersManagerTab(
             }
         }
 
-        // Right: Saved Servers List
         Column(
             modifier = Modifier.weight(1.15f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(10.dp)

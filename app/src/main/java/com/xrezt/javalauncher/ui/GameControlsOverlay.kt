@@ -1,5 +1,8 @@
 package com.xrezt.javalauncher.ui
 
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -7,6 +10,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -16,24 +21,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.xrezt.javalauncher.data.LauncherSettings
-import com.xrezt.javalauncher.downloader.MinecraftFileDownloader
 import com.xrezt.javalauncher.engine.GlfwBridge
 import com.xrezt.javalauncher.engine.GlfwKeys
+import com.xrezt.javalauncher.engine.OnyxNativeBridge
+import com.xrezt.javalauncher.runtime.MinecraftProcessLauncher
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * In-game screen matching the screenshot layout:
+ * Live Minecraft viewport (TextureView attached to ANativeWindow + JLI_Launch)
+ * with your custom screenshot-matched touch HUD floating on top:
  * - Top-left: Onyx Logo quick-menu button
  * - Top bar: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
  * - Bottom-left 3x3 cluster:
@@ -49,20 +58,19 @@ fun GamePlayScreen(
     onExitToLauncher: () -> Unit
 ) {
     val context = LocalContext.current
-    val activeInputs by GlfwBridge.activeInputs.collectAsState()
-    val lastEvent by GlfwBridge.lastEvent.collectAsState()
+    val scope = rememberCoroutineScope()
+    val consoleLogs by OnyxNativeBridge.consoleLogs.collectAsState()
+    val jvmExitCode by OnyxNativeBridge.jvmExitCode.collectAsState()
 
     var hudVisible by remember { mutableStateOf(settings.showHudOnStart) }
     var mouseEnabled by remember { mutableStateOf(false) }
     var sneakToggled by remember { mutableStateOf(false) }
     var showQuickMenu by remember { mutableStateOf(false) }
+    var showConsoleOverlay by remember { mutableStateOf(true) }
     var showImeInput by remember { mutableStateOf(false) }
     var imeText by remember { mutableStateOf("") }
     var cursorOffset by remember { mutableStateOf(Offset(420f, 220f)) }
-
-    val launchArgs = remember(settings) {
-        MinecraftFileDownloader.buildLaunchArgs(context, settings)
-    }
+    var launchTriggered by remember { mutableStateOf(false) }
 
     val dpadSize = (54f * settings.controlScale).dp
     val topBtnHeight = (38f * settings.controlScale).dp
@@ -73,79 +81,135 @@ fun GamePlayScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF132436), Color(0xFF0C1524), Color(0xFF070B12)),
-                    radius = 1200f
-                )
-            )
-            .pointerInput(mouseEnabled) {
-                if (mouseEnabled) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        cursorOffset = Offset(
-                            x = (cursorOffset.x + dragAmount.x).coerceAtLeast(0f),
-                            y = (cursorOffset.y + dragAmount.y).coerceAtLeast(0f)
-                        )
-                        GlfwBridge.sendCursorPos(cursorOffset.x, cursorOffset.y)
+            .background(Color.Black)
+    ) {
+        // 1. Live Android Native Game Surface (TextureView -> ANativeWindow)
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(mouseEnabled) {
+                    if (mouseEnabled) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            cursorOffset = Offset(
+                                x = (cursorOffset.x + dragAmount.x).coerceAtLeast(0f),
+                                y = (cursorOffset.y + dragAmount.y).coerceAtLeast(0f)
+                            )
+                            GlfwBridge.sendCursorPos(cursorOffset.x, cursorOffset.y)
+                        }
+                    }
+                },
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = true
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            val surface = Surface(surfaceTexture)
+                            OnyxNativeBridge.attachSurface(surface, width, height)
+                            if (!launchTriggered) {
+                                launchTriggered = true
+                                scope.launch {
+                                    MinecraftProcessLauncher.launchGame(
+                                        context = ctx,
+                                        settings = settings,
+                                        surfaceWidth = width,
+                                        surfaceHeight = height
+                                    )
+                                }
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            val surface = Surface(surfaceTexture)
+                            OnyxNativeBridge.attachSurface(surface, width, height)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+                            OnyxNativeBridge.attachSurface(null, 0, 0)
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
                     }
                 }
             }
-    ) {
-        // Center Multiplayer Session Card
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0x990B1220))
-                .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(18.dp))
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OnyxLogo(size = 24.dp)
-                Text(
-                    text = "ONYX MULTIPLAYER • ${settings.selectedVersion}",
-                    color = OnyxColors.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.8.sp
-                )
-            }
-            Text(
-                text = if (settings.serverAddress.isBlank())
-                    "Scanning local network  •  Player: ${settings.username}"
-                else
-                    "Server: ${settings.serverAddress}  •  Player: ${settings.username}",
-                color = OnyxColors.TextSecondary,
-                fontSize = 12.sp
-            )
-            Box(
+        )
+
+        // 2. Live Boot / Runtime Console Banner (toggleable from Onyx Quick Menu)
+        if (showConsoleOverlay) {
+            Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(OnyxColors.Emerald.copy(alpha = 0.16f))
-                    .border(1.dp, OnyxColors.Emerald.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .align(Alignment.Center)
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = 190.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xCC080D17))
+                    .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "Active Keys: ${if (activeInputs.isEmpty()) "None" else activeInputs.joinToString(" + ")}",
-                    color = OnyxColors.EmeraldBright,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OnyxLogo(size = 20.dp)
+                        Text(
+                            text = "ONYX ENGINE • ${settings.selectedVersion} (${settings.username})",
+                            color = OnyxColors.EmeraldBright,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    TextButton(
+                        onClick = { showConsoleOverlay = false },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Hide Log", color = OnyxColors.TextSecondary, fontSize = 10.sp)
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(consoleLogs) { line ->
+                        Text(
+                            text = line,
+                            color = if (line.contains("Error", ignoreCase = true) || line.contains("failed", ignoreCase = true))
+                                OnyxColors.Crimson
+                            else
+                                OnyxColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                if (jvmExitCode != null) {
+                    Text(
+                        text = "Session ended (code $jvmExitCode). Tap top-left Onyx icon to return.",
+                        color = OnyxColors.Amber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-            Text(
-                text = lastEvent,
-                color = OnyxColors.TextMuted,
-                fontSize = 10.sp
-            )
         }
 
-        // Top-Left Onyx Menu Button (always visible)
+        // 3. Top-Left Onyx Menu Button (always visible)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -170,7 +234,7 @@ fun GamePlayScreen(
             OnyxLogo(size = 28.dp)
         }
 
-        // Top Row Buttons: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
+        // 4. Top Row Buttons: ESC, F3, F5, T, TAB, Q, MOUSE, HUD, IME
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -229,7 +293,7 @@ fun GamePlayScreen(
             }
         }
 
-        // Bottom-Left WASD + Center SNEAK + PRI / SEC Cluster
+        // 5. Bottom-Left WASD + Center SNEAK + PRI / SEC Cluster
         if (hudVisible) {
             Column(
                 modifier = Modifier
@@ -285,7 +349,7 @@ fun GamePlayScreen(
                 }
             }
 
-            // Bottom-Right: Circular JUMP + Rounded-Square INV
+            // 6. Bottom-Right: Circular JUMP + Rounded-Square INV
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -380,7 +444,7 @@ fun GamePlayScreen(
                     .border(1.dp, OnyxColors.Emerald.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                     .padding(14.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -394,11 +458,20 @@ fun GamePlayScreen(
                             letterSpacing = 1.sp
                         )
                     }
-                    Text(
-                        "Args: ${launchArgs.take(6).joinToString(" ")} ...",
-                        color = OnyxColors.TextMuted,
-                        fontSize = 10.sp
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            showConsoleOverlay = !showConsoleOverlay
+                            showQuickMenu = false
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (showConsoleOverlay) "Hide Runtime Console" else "Show Runtime Console",
+                            color = OnyxColors.CyanBright,
+                            fontSize = 12.sp
+                        )
+                    }
                     Button(
                         onClick = {
                             showQuickMenu = false

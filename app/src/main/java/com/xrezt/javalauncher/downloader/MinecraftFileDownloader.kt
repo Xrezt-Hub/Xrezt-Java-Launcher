@@ -2,12 +2,18 @@ package com.xrezt.javalauncher.downloader
 
 import android.content.Context
 import com.xrezt.javalauncher.data.LauncherSettings
+import com.xrezt.javalauncher.runtime.RuntimeManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 
 data class VersionEntry(
     val id: String,
@@ -40,6 +46,7 @@ data class DownloadProgress(
     val versionJsonReady: Boolean = false,
     val clientJarReady: Boolean = false,
     val assetIndexReady: Boolean = false,
+    val runtimeReady: Boolean = false,
     val librariesDownloaded: Int = 0,
     val librariesTotal: Int = 0,
     val error: String? = null
@@ -49,14 +56,18 @@ data class InstalledVersionStatus(
     val versionId: String,
     val hasVersionJson: Boolean,
     val hasClientJar: Boolean,
+    val hasRuntime: Boolean,
+    val requiredRuntimeMajor: Int,
     val totalSizeMb: Double
 ) {
-    val isReady: Boolean get() = hasVersionJson && hasClientJar
+    val isReady: Boolean get() = hasVersionJson && hasClientJar && hasRuntime
 }
 
 object MinecraftFileDownloader {
     private const val MANIFEST_URL =
         "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+    private const val RESOURCES_BASE =
+        "https://resources.download.minecraft.net"
 
     @Volatile
     private var cachedManifest: ManifestResult? = null
@@ -83,12 +94,25 @@ object MinecraftFileDownloader {
         val verDir = File(baseDir, "versions/$versionId")
         val jsonFile = File(verDir, "$versionId.json")
         val jarFile = File(verDir, "$versionId.jar")
-        val totalBytes = baseDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val major = if (jsonFile.exists()) {
+            runCatching {
+                JSONObject(jsonFile.readText())
+                    .optJSONObject("javaVersion")
+                    ?.optInt("majorVersion", 8) ?: 8
+            }.getOrDefault(8)
+        } else {
+            21
+        }
+        val normalizedMajor = RuntimeManager.normalizeJavaMajor(major)
+        val mcBytes = baseDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val rtBytes = RuntimeManager.runtimesDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
         return InstalledVersionStatus(
             versionId = versionId,
             hasVersionJson = jsonFile.exists() && jsonFile.length() > 0,
             hasClientJar = jarFile.exists() && jarFile.length() > 0,
-            totalSizeMb = totalBytes / (1024.0 * 1024.0)
+            hasRuntime = RuntimeManager.isRuntimeReady(context, normalizedMajor),
+            requiredRuntimeMajor = normalizedMajor,
+            totalSizeMb = (mcBytes + rtBytes) / (1024.0 * 1024.0)
         )
     }
 
@@ -97,9 +121,6 @@ object MinecraftFileDownloader {
         minecraftDir(context).mkdirs()
     }
 
-    /**
-     * Fetches the complete live Mojang version catalog from newest build down to rd-132211.
-     */
     suspend fun fetchVersionManifest(forceRefresh: Boolean = false): Result<ManifestResult> =
         withContext(Dispatchers.IO) {
             if (!forceRefresh) {
@@ -149,7 +170,6 @@ object MinecraftFileDownloader {
 
         val args = mutableListOf(
             "-Xmx${settings.ramMb}M",
-            "-Dorg.lwjgl.opengl.libname=${settings.renderer}",
             "--username", settings.username.ifBlank { "Player123" },
             "--version", settings.selectedVersion,
             "--gameDir", gameDir.absolutePath,
@@ -169,14 +189,15 @@ object MinecraftFileDownloader {
     }
 
     /**
-     * Downloads version metadata, asset index JSON, client JAR, and required libraries.
+     * Downloads version metadata, client JAR, required libraries, game assets,
+     * and the matching ARM64 runtime + LWJGL3 + OpenGL renderer onto mobile storage.
      */
     suspend fun downloadVersionFiles(
         context: Context,
         versionId: String,
         onProgress: (DownloadProgress) -> Unit
     ) = withContext(Dispatchers.IO) {
-        var progress = DownloadProgress(fraction = 0.05f, status = "Fetching version manifest...")
+        var progress = DownloadProgress(fraction = 0.03f, status = "Fetching version manifest...")
         onProgress(progress)
 
         try {
@@ -184,6 +205,7 @@ object MinecraftFileDownloader {
             val versionDir = File(baseDir, "versions/$versionId").apply { mkdirs() }
             val libsDir = File(baseDir, "libraries").apply { mkdirs() }
             val indexesDir = File(baseDir, "assets/indexes").apply { mkdirs() }
+            val objectsDir = File(baseDir, "assets/objects").apply { mkdirs() }
 
             val manifest = cachedManifest ?: fetchVersionManifest().getOrThrow()
             val versionUrl = manifest.versions.firstOrNull { it.id == versionId }?.url
@@ -193,30 +215,16 @@ object MinecraftFileDownloader {
                 return@withContext
             }
 
-            progress = progress.copy(fraction = 0.14f, status = "Downloading $versionId.json...")
+            progress = progress.copy(fraction = 0.08f, status = "Downloading $versionId.json...")
             onProgress(progress)
             val versionMetaText = fetchText(versionUrl)
             File(versionDir, "$versionId.json").writeText(versionMetaText)
             val versionMeta = JSONObject(versionMetaText)
-            progress = progress.copy(versionJsonReady = true, fraction = 0.24f)
+            val requiredRuntimeMajor = versionMeta.optJSONObject("javaVersion")?.optInt("majorVersion", 8) ?: 8
+            progress = progress.copy(versionJsonReady = true, fraction = 0.12f)
             onProgress(progress)
 
-            // Asset Index JSON
-            val assetIndexObj = versionMeta.optJSONObject("assetIndex")
-            if (assetIndexObj != null) {
-                val assetId = assetIndexObj.getString("id")
-                val assetUrl = assetIndexObj.getString("url")
-                progress = progress.copy(status = "Downloading asset index ($assetId)...")
-                onProgress(progress)
-                val assetIndexFile = File(indexesDir, "$assetId.json")
-                if (!assetIndexFile.exists() || assetIndexFile.length() == 0L) {
-                    downloadToFile(assetUrl, assetIndexFile)
-                }
-            }
-            progress = progress.copy(assetIndexReady = true, fraction = 0.34f)
-            onProgress(progress)
-
-            // Client JAR
+            // 1. Download Client JAR
             val clientUrl = versionMeta
                 .getJSONObject("downloads")
                 .getJSONObject("client")
@@ -227,10 +235,10 @@ object MinecraftFileDownloader {
             if (!clientJarFile.exists() || clientJarFile.length() == 0L) {
                 downloadToFile(clientUrl, clientJarFile)
             }
-            progress = progress.copy(clientJarReady = true, fraction = 0.58f)
+            progress = progress.copy(clientJarReady = true, fraction = 0.24f)
             onProgress(progress)
 
-            // Required Libraries
+            // 2. Download Required Libraries
             val librariesArray = versionMeta.optJSONArray("libraries")
             val artifactTasks = mutableListOf<Pair<String, File>>()
             if (librariesArray != null) {
@@ -252,9 +260,9 @@ object MinecraftFileDownloader {
                     targetFile.parentFile?.mkdirs()
                     downloadToFile(url, targetFile)
                 }
-                val libFrac = 0.58f + (0.42f * ((index + 1).toFloat() / totalLibs.toFloat()))
+                val libFrac = 0.24f + (0.22f * ((index + 1).toFloat() / totalLibs.toFloat()))
                 progress = progress.copy(
-                    fraction = libFrac.coerceAtMost(1f),
+                    fraction = libFrac,
                     librariesDownloaded = index + 1,
                     librariesTotal = artifactTasks.size,
                     status = "Downloading libraries (${index + 1}/${artifactTasks.size})..."
@@ -262,10 +270,82 @@ object MinecraftFileDownloader {
                 onProgress(progress)
             }
 
+            // 3. Download Asset Index & Game Sound/Texture Objects
+            val assetIndexObj = versionMeta.optJSONObject("assetIndex")
+            if (assetIndexObj != null) {
+                val assetId = assetIndexObj.getString("id")
+                val assetUrl = assetIndexObj.getString("url")
+                progress = progress.copy(status = "Downloading asset index ($assetId)...")
+                onProgress(progress)
+                val assetIndexFile = File(indexesDir, "$assetId.json")
+                if (!assetIndexFile.exists() || assetIndexFile.length() == 0L) {
+                    downloadToFile(assetUrl, assetIndexFile)
+                }
+                progress = progress.copy(assetIndexReady = true, fraction = 0.48f)
+                onProgress(progress)
+
+                val objectsJson = JSONObject(assetIndexFile.readText()).optJSONObject("objects")
+                if (objectsJson != null) {
+                    val keys = objectsJson.keys()
+                    val hashes = ArrayList<String>()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val hash = objectsJson.getJSONObject(k).optString("hash")
+                        if (hash.length >= 2) hashes.add(hash)
+                    }
+                    val missingHashes = hashes.distinct().filter { hash ->
+                        val prefix = hash.substring(0, 2)
+                        val f = File(objectsDir, "$prefix/$hash")
+                        !f.exists() || f.length() == 0L
+                    }
+                    if (missingHashes.isNotEmpty()) {
+                        val semaphore = Semaphore(8)
+                        val completed = AtomicInteger(0)
+                        val totalAssets = missingHashes.size
+                        missingHashes.map { hash ->
+                            async {
+                                semaphore.withPermit {
+                                    val prefix = hash.substring(0, 2)
+                                    val target = File(objectsDir, "$prefix/$hash").apply {
+                                        parentFile?.mkdirs()
+                                    }
+                                    runCatching {
+                                        downloadToFile("$RESOURCES_BASE/$prefix/$hash", target)
+                                    }
+                                    val done = completed.incrementAndGet()
+                                    if (done % 25 == 0 || done == totalAssets) {
+                                        val assetFrac = 0.48f + (0.24f * (done.toFloat() / totalAssets.toFloat()))
+                                        progress = progress.copy(
+                                            fraction = assetFrac,
+                                            status = "Downloading game assets ($done/$totalAssets)..."
+                                        )
+                                        onProgress(progress)
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
+
+            // 4. Install Android ARM64 Runtime + LWJGL3 + OpenGL Renderer
+            RuntimeManager.ensureRuntimeInstalled(
+                context = context,
+                majorVersion = requiredRuntimeMajor
+            ) { rtFrac, rtStatus ->
+                val combined = 0.72f + (0.28f * rtFrac)
+                progress = progress.copy(
+                    fraction = combined.coerceAtMost(1f),
+                    status = rtStatus
+                )
+                onProgress(progress)
+            }
+
             onProgress(
                 progress.copy(
                     fraction = 1f,
-                    status = "Ready! Minecraft $versionId downloaded.",
+                    runtimeReady = true,
+                    status = "Ready! Minecraft $versionId & mobile runtime installed.",
                     error = null
                 )
             )
@@ -283,6 +363,7 @@ object MinecraftFileDownloader {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 20000
+            instanceFollowRedirects = true
             requestMethod = "GET"
         }
         return conn.inputStream.bufferedReader().use { it.readText() }
@@ -292,6 +373,7 @@ object MinecraftFileDownloader {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 30000
+            instanceFollowRedirects = true
             requestMethod = "GET"
         }
         conn.inputStream.use { input ->

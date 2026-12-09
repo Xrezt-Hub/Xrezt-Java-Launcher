@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Standard GLFW key and mouse constants expected by LWJGL3 / Minecraft Java Edition.
+ * Standard GLFW key and mouse constants expected by LWJGL3 / Minecraft.
  */
 object GlfwKeys {
     const val W = 87
@@ -28,35 +28,21 @@ object GlfwKeys {
 }
 
 /**
- * Input bridge between Android Jetpack Compose controls and the native LWJGL3/GLFW layer.
- * Tracks live pressed keys so controls can be tested even before attaching a native JVM binary.
+ * Input bridge between Onyx HUD touch buttons and the native GLFW/LWJGL3 layer.
  */
 object GlfwBridge {
-    private var nativeLoaded = false
-
     private val _activeInputs = MutableStateFlow<Set<String>>(emptySet())
     val activeInputs: StateFlow<Set<String>> = _activeInputs.asStateFlow()
 
     private val _lastEvent = MutableStateFlow("Ready")
     val lastEvent: StateFlow<String> = _lastEvent.asStateFlow()
 
-    init {
-        nativeLoaded = try {
-            System.loadLibrary("xrezt_glfw_bridge")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        }
-    }
-
     fun sendKey(label: String, glfwKeyCode: Int, isDown: Boolean) {
         _activeInputs.update { current ->
             if (isDown) current + label else current - label
         }
         _lastEvent.value = "${if (isDown) "DOWN" else "UP"}: $label (GLFW $glfwKeyCode)"
-        if (nativeLoaded) {
-            nativeSendKeyEvent(glfwKeyCode, isDown)
-        }
+        OnyxNativeBridge.sendKey(glfwKeyCode, isDown)
     }
 
     fun sendMouseButton(label: String, button: Int, isDown: Boolean) {
@@ -64,26 +50,15 @@ object GlfwBridge {
             if (isDown) current + label else current - label
         }
         _lastEvent.value = "${if (isDown) "PRESS" else "RELEASE"}: $label (Mouse $button)"
-        if (nativeLoaded) {
-            nativeSendMouseButton(button, isDown)
-        }
+        OnyxNativeBridge.sendMouseButton(button, isDown)
     }
 
     fun sendCursorPos(x: Float, y: Float) {
-        if (nativeLoaded) {
-            nativeSendCursorPos(x, y)
-        }
+        OnyxNativeBridge.sendCursorPos(x, y)
     }
 
     fun sendText(text: String) {
-        _lastEvent.value = "IME TEXT: $text"
-        if (nativeLoaded) {
-            text.forEach { ch -> nativeSendChar(ch.code) }
-        }
+        _lastEvent.value = "IME: $text"
+        text.forEach { ch -> OnyxNativeBridge.sendChar(ch.code) }
     }
-
-    private external fun nativeSendKeyEvent(keyCode: Int, isDown: Boolean)
-    private external fun nativeSendMouseButton(button: Int, isDown: Boolean)
-    private external fun nativeSendCursorPos(x: Float, y: Float)
-    private external fun nativeSendChar(codePoint: Int)
 }
