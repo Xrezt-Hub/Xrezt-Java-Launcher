@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * Low-level JNI bridge into libpojavexec.so (dynamic EGL bridge + GLFW input/event-wait +
- * Bionic LD_LIBRARY_PATH hook + crash/exit hooks + OpenJDK JLI_Launch).
+ * Bionic LD_LIBRARY_PATH hook + crash/exit hooks + direct HotSpot JNI_CreateJavaVM).
  */
 object OnyxNativeBridge {
     val isNativeLoaded: Boolean = try {
@@ -64,9 +64,6 @@ object OnyxNativeBridge {
         }
     }
 
-    /**
-     * Appends a Kotlin log line to both the live console and persistent latest.log.
-     */
     fun appendLog(line: String) {
         _consoleLogs.update { prev ->
             (prev + line).takeLast(200)
@@ -83,9 +80,6 @@ object OnyxNativeBridge {
         _jvmExitCode.value = null
     }
 
-    /**
-     * Called by native onyx_write_log() which already writes directly to latest.log.
-     */
     @JvmStatic
     fun onNativeLog(line: String) {
         _consoleLogs.update { prev ->
@@ -137,12 +131,18 @@ object OnyxNativeBridge {
         }
     }
 
-    fun launchJvm(jliPath: String, args: Array<String>): Int {
+    fun launchJvm(
+        jvmLibPath: String,
+        gameDir: String,
+        jvmOptions: Array<String>,
+        mainClass: String,
+        gameArgs: Array<String>
+    ): Int {
         if (!isNativeLoaded) {
             appendLog("[Onyx Error] libpojavexec.so not loaded on this device ABI.")
             return -99
         }
-        return nativeLaunchJvm(jliPath, args)
+        return nativeLaunchJvm(jvmLibPath, gameDir, jvmOptions, mainClass, gameArgs)
     }
 
     fun sendKey(keyCode: Int, isDown: Boolean) {
@@ -195,7 +195,13 @@ object OnyxNativeBridge {
     private external fun nativeAttachSurface(surface: Surface?, width: Int, height: Int)
 
     @JvmStatic
-    private external fun nativeLaunchJvm(jliPath: String, args: Array<String>): Int
+    private external fun nativeLaunchJvm(
+        jvmLibPath: String,
+        gameDirPath: String,
+        jvmOptions: Array<String>,
+        mainClassName: String,
+        gameArgs: Array<String>
+    ): Int
 
     @JvmStatic
     private external fun nativeSendKey(keyCode: Int, isDown: Boolean)

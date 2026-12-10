@@ -14,8 +14,8 @@ android {
         // targetSdk 28 allows Android 10-15 to dlopen() runtime .so libraries unpacked in filesDir
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 28
-        versionCode = 6
-        versionName = "3.3.0"
+        versionCode = 7
+        versionName = "3.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
