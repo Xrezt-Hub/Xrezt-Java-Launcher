@@ -9,6 +9,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifndef JNI_VERSION_1_8
+#define JNI_VERSION_1_8 0x00010008
+#endif
+
 OnyxEnviron g_onyx;
 static atomic_bool g_inited = false;
 static atomic_bool g_stdioRedirected = false;
@@ -37,7 +41,6 @@ static void JNICALL onyx_jvm_exit_hook(jint code) {
     onyx_write_logf("[Onyx JVM] HotSpot exit hook called with code %d", (int)code);
     atomic_store(&g_onyx.jvmRunning, false);
     onyx_notify_kotlin_exit((int)code);
-    /* Pause briefly so latest.log flushes cleanly before process teardown */
     int fd = onyx_get_log_fd();
     if (fd >= 0) fsync(fd);
     pthread_exit(NULL);
@@ -307,14 +310,14 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeLaunchJvm(
         if (jopt) (*env)->DeleteLocalRef(env, jopt);
     }
 
-    options[optCount].optionString = (char*)"vfprintf";
+    options[optCount].optionString = "vfprintf";
     options[optCount].extraInfo = (void*)onyx_jvm_vfprintf;
-    options[optCount + 1].optionString = (char*)"exit";
+    options[optCount + 1].optionString = "exit";
     options[optCount + 1].extraInfo = (void*)onyx_jvm_exit_hook;
-    options[optCount + 2].optionString = (char*)"abort";
+    options[optCount + 2].optionString = "abort";
     options[optCount + 2].extraInfo = (void*)onyx_jvm_abort_hook;
 
-    /* Copy mainClass and gameArgs BEFORE creating HotSpot VM so we don't touch ART env later */
+    /* Copy mainClass and gameArgs BEFORE creating HotSpot VM */
     const char* mainClsUtf = (*env)->GetStringUTFChars(env, mainClassName, NULL);
     char* mainClsInternal = strdup(mainClsUtf ? mainClsUtf : "net/minecraft/client/main/Main");
     if (mainClsUtf) (*env)->ReleaseStringUTFChars(env, mainClassName, mainClsUtf);
