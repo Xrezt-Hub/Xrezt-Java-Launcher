@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 
 /**
- * Low-level JNI bridge into libpojavexec.so (EGL bridge + GLFW input/event-wait +
+ * Low-level JNI bridge into libpojavexec.so (dynamic EGL bridge + GLFW input/event-wait +
  * Bionic LD_LIBRARY_PATH hook + crash/exit hooks + OpenJDK JLI_Launch).
  */
 object OnyxNativeBridge {
@@ -19,6 +19,11 @@ object OnyxNativeBridge {
     } catch (_: UnsatisfiedLinkError) {
         false
     }
+
+    private val fileLock = Any()
+
+    @Volatile
+    private var activeLogFile: File? = null
 
     private val _consoleLogs = MutableStateFlow<List<String>>(
         listOf("[Onyx] Native engine bridge initialized (libpojavexec loaded=$isNativeLoaded)")
@@ -33,6 +38,15 @@ object OnyxNativeBridge {
         return File(dir, "latest.log")
     }
 
+    fun startFreshSessionLog(context: Context) {
+        val f = logFile(context)
+        synchronized(fileLock) {
+            activeLogFile = f
+            runCatching { f.writeText("=== Onyx Engine Session ===\n") }
+        }
+        initLogger(f.absolutePath)
+    }
+
     fun readLatestLog(context: Context): String {
         val f = logFile(context)
         if (!f.exists() || f.length() == 0L) {
@@ -45,12 +59,22 @@ object OnyxNativeBridge {
     }
 
     fun clearLatestLog(context: Context) {
-        runCatching { logFile(context).writeText("") }
+        synchronized(fileLock) {
+            runCatching { logFile(context).writeText("") }
+        }
     }
 
+    /**
+     * Appends a Kotlin log line to both the live console and persistent latest.log.
+     */
     fun appendLog(line: String) {
         _consoleLogs.update { prev ->
-            (prev + line).takeLast(180)
+            (prev + line).takeLast(200)
+        }
+        activeLogFile?.let { file ->
+            synchronized(fileLock) {
+                runCatching { file.appendText("$line\n") }
+            }
         }
     }
 
@@ -59,9 +83,14 @@ object OnyxNativeBridge {
         _jvmExitCode.value = null
     }
 
+    /**
+     * Called by native onyx_write_log() which already writes directly to latest.log.
+     */
     @JvmStatic
     fun onNativeLog(line: String) {
-        appendLog(line)
+        _consoleLogs.update { prev ->
+            (prev + line).takeLast(200)
+        }
     }
 
     @JvmStatic
@@ -84,6 +113,12 @@ object OnyxNativeBridge {
 
     fun setLdLibraryPath(ldPath: String): Boolean {
         return if (isNativeLoaded) nativeSetLdLibraryPath(ldPath) else false
+    }
+
+    fun setEglLibrary(eglPath: String?) {
+        if (isNativeLoaded) {
+            nativeSetEglLibrary(eglPath ?: "")
+        }
     }
 
     fun setEnv(key: String, value: String) {
@@ -146,6 +181,9 @@ object OnyxNativeBridge {
 
     @JvmStatic
     private external fun nativeSetLdLibraryPath(ldPath: String): Boolean
+
+    @JvmStatic
+    private external fun nativeSetEglLibrary(eglPath: String)
 
     @JvmStatic
     private external fun nativeSetEnv(key: String, value: String)

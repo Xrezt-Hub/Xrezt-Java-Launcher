@@ -29,24 +29,28 @@ void onyx_init_log_file(const char* path) {
         g_logFd = -1;
     }
     if (path && path[0] != '\0') {
-        g_logFd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        g_logFd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
     pthread_mutex_unlock(&g_logMutex);
     if (g_logFd >= 0) {
-        onyx_write_log("[Onyx] Persistent log initialized.");
+        onyx_write_log("[Onyx] Persistent native log stream attached.");
     }
 }
 
-void onyx_write_log(const char* line) {
+void onyx_write_log_file_only(const char* line) {
     if (!line) return;
     __android_log_print(ANDROID_LOG_INFO, ONYX_LOG_TAG, "%s", line);
-
     pthread_mutex_lock(&g_logMutex);
     if (g_logFd >= 0) {
         write_raw_fd(line);
         write_raw_fd("\n");
     }
     pthread_mutex_unlock(&g_logMutex);
+}
+
+void onyx_write_log(const char* line) {
+    if (!line) return;
+    onyx_write_log_file_only(line);
 
     if (g_onyx.dalvikVm && g_onyx.bridgeClass && g_onyx.onNativeLogMethod) {
         JNIEnv* env = NULL;
@@ -104,6 +108,7 @@ void onyx_notify_kotlin_exit(int code) {
 static void on_process_atexit(void) {
     fflush(stdout);
     fflush(stderr);
+    onyx_drain_stdio();
     write_raw_fd("[Onyx ExitHook] Process atexit() triggered.\n");
     if (g_logFd >= 0) {
         fsync(g_logFd);

@@ -24,6 +24,7 @@ object MinecraftProcessLauncher {
         val lwjglVersion: String,
         val resolvedRenderer: String,
         val libJliPath: String,
+        val eglLibPath: String?,
         val ldLibraryPath: String,
         val jvmArgs: List<String>,
         val envVars: Map<String, String>,
@@ -48,100 +49,115 @@ object MinecraftProcessLauncher {
         surfaceWidth: Int,
         surfaceHeight: Int
     ): Int = withContext(Dispatchers.IO) {
-        OnyxNativeBridge.clearLogs()
-        val persistentLog = OnyxNativeBridge.logFile(context)
-        OnyxNativeBridge.initLogger(persistentLog.absolutePath)
-        OnyxNativeBridge.installExitHook()
+        try {
+            OnyxNativeBridge.clearLogs()
+            OnyxNativeBridge.startFreshSessionLog(context)
+            OnyxNativeBridge.installExitHook()
 
-        val versionId = settings.selectedVersion
-        val gameDir = MinecraftFileDownloader.minecraftDir(context)
-        val versionDir = File(gameDir, "versions/$versionId")
-        val versionJsonFile = File(versionDir, "$versionId.json")
-        val clientJarFile = File(versionDir, "$versionId.jar")
+            val versionId = settings.selectedVersion
+            val gameDir = MinecraftFileDownloader.minecraftDir(context)
+            val versionDir = File(gameDir, "versions/$versionId")
+            val versionJsonFile = File(versionDir, "$versionId.json")
+            val clientJarFile = File(versionDir, "$versionId.jar")
 
-        OnyxNativeBridge.appendLog("[Onyx] Preparing launch for Minecraft $versionId (User: ${settings.username})")
+            OnyxNativeBridge.appendLog("[Onyx] Preparing launch for Minecraft $versionId (User: ${settings.username})")
 
-        if (!versionJsonFile.exists() || !clientJarFile.exists()) {
-            OnyxNativeBridge.appendLog("[Onyx] Version $versionId files missing. Downloading automatically...")
-            MinecraftFileDownloader.downloadVersionFiles(context, versionId) { prog ->
-                val msg = prog.error?.let { "Error: $it" } ?: prog.status
-                OnyxNativeBridge.appendLog("[Download] ${(prog.fraction * 100).toInt()}% - $msg")
+            if (!versionJsonFile.exists() || !clientJarFile.exists()) {
+                OnyxNativeBridge.appendLog("[Onyx] Version $versionId files missing. Downloading automatically...")
+                var dlErr: String? = null
+                MinecraftFileDownloader.downloadVersionFiles(context, versionId) { prog ->
+                    if (prog.error != null) dlErr = prog.error
+                    OnyxNativeBridge.appendLog("[Download] ${(prog.fraction * 100).toInt()}% - ${prog.error ?: prog.status}")
+                }
+                if (dlErr != null) {
+                    OnyxNativeBridge.appendLog("[Onyx Error] Download error: $dlErr")
+                    OnyxNativeBridge.onJvmExit(-12)
+                    return@withContext -12
+                }
             }
-        }
 
-        if (!versionJsonFile.exists() || !clientJarFile.exists()) {
-            OnyxNativeBridge.appendLog("[Onyx Error] Failed to obtain version files for $versionId.")
-            return@withContext -11
-        }
+            if (!versionJsonFile.exists() || !clientJarFile.exists()) {
+                OnyxNativeBridge.appendLog("[Onyx Error] Missing client files for $versionId.")
+                OnyxNativeBridge.onJvmExit(-11)
+                return@withContext -11
+            }
 
-        val versionJsonText = versionJsonFile.readText()
-        val requiredJava = detectRequiredJavaMajor(context, versionId)
-        val normalizedJava = RuntimeManager.normalizeJavaMajor(requiredJava)
-        val lwjglVersion = RuntimeManager.detectLwjglVersion(versionId, versionJsonText)
+            val versionJsonText = versionJsonFile.readText()
+            val requiredJava = detectRequiredJavaMajor(context, versionId)
+            val normalizedJava = RuntimeManager.normalizeJavaMajor(requiredJava)
+            val lwjglVersion = RuntimeManager.detectLwjglVersion(versionId, versionJsonText)
 
-        if (!RuntimeManager.isRuntimeReady(context, normalizedJava, lwjglVersion)) {
-            OnyxNativeBridge.appendLog("[Onyx] Installing Runtime $normalizedJava + LWJGL $lwjglVersion + Renderers...")
-            try {
+            if (!RuntimeManager.isRuntimeReady(context, normalizedJava, lwjglVersion)) {
+                OnyxNativeBridge.appendLog("[Onyx] Installing Runtime $normalizedJava + LWJGL $lwjglVersion + Renderers...")
                 RuntimeManager.ensureRuntimeInstalled(context, normalizedJava, lwjglVersion) { frac, msg ->
                     OnyxNativeBridge.appendLog("[Runtime] ${(frac * 100).toInt()}% - $msg")
                 }
-            } catch (e: Exception) {
-                OnyxNativeBridge.appendLog("[Runtime Error] ${e.javaClass.simpleName}: ${e.message}")
-                return@withContext -12
             }
-        }
 
-        val libJli = RuntimeManager.findLibJli(context, normalizedJava)
-        if (libJli == null || !libJli.exists()) {
-            OnyxNativeBridge.appendLog("[Onyx Error] libjli.so not found for Runtime $normalizedJava.")
-            return@withContext -10
-        }
-
-        val prepared = buildLaunchConfig(
-            context = context,
-            settings = settings,
-            javaMajor = normalizedJava,
-            lwjglVersion = lwjglVersion,
-            libJliFile = libJli,
-            surfaceWidth = surfaceWidth,
-            surfaceHeight = surfaceHeight
-        )
-
-        OnyxNativeBridge.setLdLibraryPath(prepared.ldLibraryPath)
-
-        prepared.envVars.forEach { (k, v) ->
-            OnyxNativeBridge.setEnv(k, v)
-        }
-
-        OnyxNativeBridge.appendLog(
-            "[Onyx] Runtime=$normalizedJava | LWJGL=${prepared.lwjglVersion} | Renderer=${prepared.resolvedRenderer} | Surface=${surfaceWidth}x${surfaceHeight}"
-        )
-
-        for (soPath in prepared.preloadLibs) {
-            val f = File(soPath)
-            if (f.exists()) {
-                OnyxNativeBridge.dlopen(f.absolutePath)
+            val libJli = RuntimeManager.findLibJli(context, normalizedJava)
+            if (libJli == null || !libJli.exists()) {
+                OnyxNativeBridge.appendLog("[Onyx Error] libjli.so not found for Runtime $normalizedJava.")
+                OnyxNativeBridge.onJvmExit(-10)
+                return@withContext -10
             }
-        }
 
-        suspendCancellableCoroutine { cont ->
-            val jvmThread = Thread(
-                null,
-                {
-                    val code = try {
-                        OnyxNativeBridge.launchJvm(prepared.libJliPath, prepared.jvmArgs.toTypedArray())
-                    } catch (t: Throwable) {
-                        OnyxNativeBridge.appendLog("[Onyx Error] Unhandled JVM thread error: ${t.message}")
-                        -50
-                    }
-                    if (cont.isActive) {
-                        cont.resume(code)
-                    }
-                },
-                "OnyxJVM",
-                8L * 1024L * 1024L
+            val prepared = buildLaunchConfig(
+                context = context,
+                settings = settings,
+                javaMajor = normalizedJava,
+                lwjglVersion = lwjglVersion,
+                libJliFile = libJli,
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight
             )
-            jvmThread.start()
+
+            // Apply LD_LIBRARY_PATH to Android Bionic linker namespace BEFORE any dlopen
+            OnyxNativeBridge.setLdLibraryPath(prepared.ldLibraryPath)
+            OnyxNativeBridge.setEglLibrary(prepared.eglLibPath)
+
+            prepared.envVars.forEach { (k, v) ->
+                OnyxNativeBridge.setEnv(k, v)
+            }
+
+            OnyxNativeBridge.appendLog(
+                "[Onyx] Runtime=$normalizedJava | LWJGL=${prepared.lwjglVersion} | Renderer=${prepared.resolvedRenderer} | Surface=${surfaceWidth}x${surfaceHeight}"
+            )
+
+            for (soPath in prepared.preloadLibs) {
+                val f = File(soPath)
+                if (f.exists()) {
+                    OnyxNativeBridge.dlopen(f.absolutePath)
+                }
+            }
+
+            // Boot OpenJDK JLI_Launch on a dedicated 8 MB stack thread
+            suspendCancellableCoroutine { cont ->
+                val jvmThread = Thread(
+                    null,
+                    {
+                        val code = try {
+                            OnyxNativeBridge.launchJvm(prepared.libJliPath, prepared.jvmArgs.toTypedArray())
+                        } catch (t: Throwable) {
+                            OnyxNativeBridge.appendLog("[Onyx Error] JVM thread exception: ${t.stackTraceToString()}")
+                            OnyxNativeBridge.onJvmExit(-50)
+                            -50
+                        }
+                        if (cont.isActive) {
+                            cont.resume(code)
+                        }
+                    },
+                    "OnyxJVM",
+                    8L * 1024L * 1024L
+                )
+                jvmThread.start()
+            }
+        } catch (t: Throwable) {
+            OnyxNativeBridge.appendLog("[Onyx Error] Launch failed: ${t.javaClass.simpleName}: ${t.message}")
+            t.stackTrace.take(8).forEach { frame ->
+                OnyxNativeBridge.appendLog("  at $frame")
+            }
+            OnyxNativeBridge.onJvmExit(-99)
+            -99
         }
     }
 
@@ -163,10 +179,10 @@ object MinecraftProcessLauncher {
         val clientJar = File(versionDir, "$versionId.jar")
 
         val javaHome = RuntimeManager.findJavaHome(context, javaMajor) ?: libJliFile.parentFile!!.parentFile!!
+        val javaLibDir = RuntimeManager.findJavaLibDir(context, javaMajor) ?: File(javaHome, "lib")
         val lwjglDir = RuntimeManager.lwjglDir(context, lwjglVersion)
         val lwjglNativesDir = RuntimeManager.lwjglNativesDir(context, lwjglVersion)
         val renderersDir = RuntimeManager.renderersDir(context)
-        val compDir = RuntimeManager.componentsDir(context)
 
         val resolvedRenderer = if (settings.renderer == "Auto") {
             if (RuntimeManager.prefersMobileGlues(versionId, lwjglVersion)) "MobileGlues" else "GL4ES"
@@ -177,12 +193,20 @@ object MinecraftProcessLauncher {
         val rendererSo = RuntimeManager.findRendererLibrary(context, resolvedRenderer)
             ?: File(renderersDir, "libgl4es_114.so")
 
-        val libJvmDir = RuntimeManager.findLibJvm(context, javaMajor)?.parentFile?.absolutePath.orEmpty()
+        // MobileGlues acts as its own EGL provider; GL4ES uses system libEGL.so
+        val eglLibPath = if (rendererSo.name.contains("mobileglues", ignoreCase = true)) {
+            rendererSo.absolutePath
+        } else {
+            null
+        }
+
+        val libJvmFile = RuntimeManager.findLibJvm(context, javaMajor)
         val ldLibraryPath = linkedSetOf(
             lwjglNativesDir.absolutePath,
             renderersDir.absolutePath,
             libJliFile.parentFile?.absolutePath.orEmpty(),
-            libJvmDir,
+            libJvmFile?.parentFile?.absolutePath.orEmpty(),
+            javaLibDir.absolutePath,
             File(javaHome, "lib").absolutePath,
             File(javaHome, "lib/jli").absolutePath,
             File(javaHome, "lib/server").absolutePath,
@@ -193,6 +217,29 @@ object MinecraftProcessLauncher {
         ).filter { it.isNotBlank() && File(it).exists() }.joinToString(":")
 
         val mgConfigDir = File(gameDir, "MG").apply { mkdirs() }
+        val mgConfigFile = File(mgConfigDir, "config.json")
+        if (!mgConfigFile.exists()) {
+            runCatching {
+                mgConfigFile.writeText(
+                    """
+                    {
+                      "enableANGLE": 0,
+                      "enableNoError": 0,
+                      "enableExtGL43": 1,
+                      "enableExtComputeShader": 1,
+                      "enableExtTimerQuery": 0,
+                      "enableExtDirectStateAccess": 1,
+                      "maxGlslCacheSize": 32,
+                      "multidrawMode": 0,
+                      "angleDepthClearFixMode": 0,
+                      "customGLVersion": 0,
+                      "fsr1Setting": 0
+                    }
+                    """.trimIndent()
+                )
+            }
+        }
+
         val pojavRendererEnv = when (resolvedRenderer) {
             "MobileGlues" -> "opengles3_mobileglues"
             "Zink" -> "vulkan_zink"
@@ -213,8 +260,23 @@ object MinecraftProcessLauncher {
             "POJAV_RENDERER" to pojavRendererEnv
         )
 
+        // Exact OpenJDK Android dependency preload order before JLI_Launch
         val preloadLibs = buildList {
-            RuntimeManager.findLibJvm(context, javaMajor)?.let { add(it.absolutePath) }
+            add(libJliFile.absolutePath)
+            libJvmFile?.let { add(it.absolutePath) }
+            listOf(
+                "libfreetype.so",
+                "libverify.so",
+                "libjava.so",
+                "libnet.so",
+                "libnio.so",
+                "libawt.so",
+                "libawt_headless.so",
+                "libfontmanager.so"
+            ).forEach { libName ->
+                val f = File(javaLibDir, libName)
+                if (f.exists()) add(f.absolutePath)
+            }
             add(File(renderersDir, "libopenal.so").absolutePath)
             add(rendererSo.absolutePath)
             add(File(lwjglNativesDir, "liblwjgl.so").absolutePath)
@@ -222,6 +284,7 @@ object MinecraftProcessLauncher {
             add(File(lwjglNativesDir, "liblwjgl_stb.so").absolutePath)
         }
 
+        // Build Classpath: Android-patched LWJGL jars + platform-allowed game libraries + client JAR
         val cpEntries = LinkedHashSet<String>()
         lwjglDir.listFiles()?.filter { it.extension == "jar" }?.sortedBy { it.name }?.forEach {
             cpEntries.add(it.absolutePath)
@@ -246,14 +309,11 @@ object MinecraftProcessLauncher {
         cpEntries.add(clientJar.absolutePath)
 
         val isJava8 = javaMajor <= 8
-        val cacioDir = if (isJava8) File(compDir, "cacio8") else File(compDir, "cacio17")
-        val cacioJars = cacioDir.listFiles()?.filter { it.extension == "jar" }
-            ?.joinToString(":") { it.absolutePath }.orEmpty()
+        val safeRamMb = settings.ramMb.coerceIn(768, 4096)
 
         val jvmArgs = mutableListOf(
             "java",
-            "-Xmx${settings.ramMb}M",
-            "-Xms512M",
+            "-Xmx${safeRamMb}M",
             "-Djava.home=${javaHome.absolutePath}",
             "-Djava.io.tmpdir=${context.cacheDir.absolutePath}",
             "-Duser.home=${gameDir.absolutePath}",
@@ -266,25 +326,12 @@ object MinecraftProcessLauncher {
             "-Dglfwstub.windowWidth=${surfaceWidth.coerceAtLeast(854)}",
             "-Dglfwstub.windowHeight=${surfaceHeight.coerceAtLeast(480)}",
             "-Dglfwstub.initEgl=false",
-            "-Djava.awt.headless=false"
+            "-Djava.awt.headless=true"
         )
-
-        if (cacioJars.isNotBlank()) {
-            jvmArgs.add("-Dawt.toolkit=net.java.openjdk.cacio.ctc.CTCToolkit")
-            jvmArgs.add("-Djava.awt.graphicsenv=net.java.openjdk.cacio.ctc.CTCGraphicsEnvironment")
-            jvmArgs.add(if (isJava8) "-Xbootclasspath/p:$cacioJars" else "-Xbootclasspath/a:$cacioJars")
-        }
-
-        val patcherJar = File(compDir, "MioLibPatcher.jar")
-        if (patcherJar.exists()) {
-            jvmArgs.add("-javaagent:${patcherJar.absolutePath}")
-        }
 
         if (!isJava8) {
             jvmArgs.addAll(
                 listOf(
-                    "--add-exports=java.desktop/sun.awt=ALL-UNNAMED",
-                    "--add-exports=java.desktop/java.awt.peer=ALL-UNNAMED",
                     "--add-opens=java.base/java.util=ALL-UNNAMED",
                     "--add-opens=java.base/java.lang=ALL-UNNAMED",
                     "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
@@ -344,6 +391,7 @@ object MinecraftProcessLauncher {
             lwjglVersion = lwjglVersion,
             resolvedRenderer = resolvedRenderer,
             libJliPath = libJliFile.absolutePath,
+            eglLibPath = eglLibPath,
             ldLibraryPath = ldLibraryPath,
             jvmArgs = jvmArgs,
             envVars = envVars,

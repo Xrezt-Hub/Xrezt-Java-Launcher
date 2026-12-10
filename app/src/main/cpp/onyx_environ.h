@@ -62,6 +62,8 @@ typedef struct {
     EGLSurface eglSurface;
     EGLContext eglCurrentContext;
     void* rendererHandle;
+    void* eglHandle;
+    char eglLibPath[512];
 
     void* showingWindow;
     atomic_bool jvmRunning;
@@ -97,9 +99,11 @@ extern OnyxEnviron g_onyx;
 /* Logging & Exit Hook */
 void onyx_init_log_file(const char* path);
 void onyx_write_log(const char* line);
+void onyx_write_log_file_only(const char* line);
 void onyx_write_logf(const char* fmt, ...);
 void onyx_install_exit_hook(void);
 void onyx_notify_kotlin_exit(int code);
+void onyx_drain_stdio(void);
 
 /* Linker Bridge */
 bool onyx_update_ld_library_path(const char* ldPath);
@@ -112,6 +116,7 @@ void onyx_wake_event_wait(void);
 EXTERNAL_API void pojavPumpEvents(void* target);
 
 /* EGL Bridge */
+void onyx_set_egl_library(const char* path);
 void onyx_egl_set_surface(ANativeWindow* win, int width, int height);
 EXTERNAL_API int pojavInit(void);
 EXTERNAL_API int pojavInitContext(void);

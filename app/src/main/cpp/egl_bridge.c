@@ -5,6 +5,38 @@
 #include <string.h>
 #include <time.h>
 
+typedef EGLDisplay (*pfn_eglGetDisplay)(EGLNativeDisplayType);
+typedef EGLBoolean (*pfn_eglInitialize)(EGLDisplay, EGLint*, EGLint*);
+typedef EGLBoolean (*pfn_eglChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
+typedef EGLBoolean (*pfn_eglGetConfigAttrib)(EGLDisplay, EGLConfig, EGLint, EGLint*);
+typedef EGLSurface (*pfn_eglCreateWindowSurface)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint*);
+typedef EGLContext (*pfn_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
+typedef EGLBoolean (*pfn_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+typedef EGLContext (*pfn_eglGetCurrentContext)(void);
+typedef EGLBoolean (*pfn_eglSwapBuffers)(EGLDisplay, EGLSurface);
+typedef EGLBoolean (*pfn_eglSwapInterval)(EGLDisplay, EGLint);
+typedef EGLBoolean (*pfn_eglDestroySurface)(EGLDisplay, EGLSurface);
+typedef EGLBoolean (*pfn_eglDestroyContext)(EGLDisplay, EGLContext);
+typedef EGLBoolean (*pfn_eglTerminate)(EGLDisplay);
+typedef EGLint (*pfn_eglGetError)(void);
+typedef __eglMustCastToProperFunctionPointerType (*pfn_eglGetProcAddress)(const char*);
+
+static pfn_eglGetDisplay fn_eglGetDisplay = NULL;
+static pfn_eglInitialize fn_eglInitialize = NULL;
+static pfn_eglChooseConfig fn_eglChooseConfig = NULL;
+static pfn_eglGetConfigAttrib fn_eglGetConfigAttrib = NULL;
+static pfn_eglCreateWindowSurface fn_eglCreateWindowSurface = NULL;
+static pfn_eglCreateContext fn_eglCreateContext = NULL;
+static pfn_eglMakeCurrent fn_eglMakeCurrent = NULL;
+static pfn_eglGetCurrentContext fn_eglGetCurrentContext = NULL;
+static pfn_eglSwapBuffers fn_eglSwapBuffers = NULL;
+static pfn_eglSwapInterval fn_eglSwapInterval = NULL;
+static pfn_eglDestroySurface fn_eglDestroySurface = NULL;
+static pfn_eglDestroyContext fn_eglDestroyContext = NULL;
+static pfn_eglTerminate fn_eglTerminate = NULL;
+static pfn_eglGetError fn_eglGetError = NULL;
+static pfn_eglGetProcAddress fn_eglGetProcAddress = NULL;
+
 static uint64_t g_fpsLastMs = 0;
 static int g_fpsFrameCount = 0;
 
@@ -12,6 +44,82 @@ static uint64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+void onyx_set_egl_library(const char* path) {
+    pthread_mutex_lock(&g_onyx.windowLock);
+    if (path && path[0] != '\0') {
+        strncpy(g_onyx.eglLibPath, path, sizeof(g_onyx.eglLibPath) - 1);
+        g_onyx.eglLibPath[sizeof(g_onyx.eglLibPath) - 1] = '\0';
+    } else {
+        g_onyx.eglLibPath[0] = '\0';
+    }
+    fn_eglGetDisplay = NULL;
+    pthread_mutex_unlock(&g_onyx.windowLock);
+}
+
+static void* resolve_egl_sym(void* primary, void* fallback, const char* name) {
+    void* sym = primary ? dlsym(primary, name) : NULL;
+    if (!sym && fallback) sym = dlsym(fallback, name);
+    if (!sym) sym = dlsym(RTLD_DEFAULT, name);
+    return sym;
+}
+
+static bool load_egl_functions_locked(void) {
+    if (fn_eglGetDisplay != NULL) return true;
+
+    void* customHandle = NULL;
+    if (g_onyx.eglLibPath[0] != '\0') {
+        dlerror();
+        customHandle = dlopen(g_onyx.eglLibPath, RTLD_NOW | RTLD_GLOBAL);
+        if (customHandle) {
+            onyx_write_logf("[Onyx EGL] Using custom EGL provider: %s", g_onyx.eglLibPath);
+        } else {
+            const char* err = dlerror();
+            onyx_write_logf("[Onyx EGL] Custom EGL load failed (%s): %s; falling back to libEGL.so",
+                            g_onyx.eglLibPath, err ? err : "unknown");
+        }
+    }
+
+    void* sysEgl = dlopen("libEGL.so", RTLD_NOW | RTLD_GLOBAL);
+    g_onyx.eglHandle = customHandle ? customHandle : sysEgl;
+
+    fn_eglGetDisplay = (pfn_eglGetDisplay)resolve_egl_sym(customHandle, sysEgl, "eglGetDisplay");
+    fn_eglInitialize = (pfn_eglInitialize)resolve_egl_sym(customHandle, sysEgl, "eglInitialize");
+    fn_eglChooseConfig = (pfn_eglChooseConfig)resolve_egl_sym(customHandle, sysEgl, "eglChooseConfig");
+    fn_eglGetConfigAttrib = (pfn_eglGetConfigAttrib)resolve_egl_sym(customHandle, sysEgl, "eglGetConfigAttrib");
+    fn_eglCreateWindowSurface = (pfn_eglCreateWindowSurface)resolve_egl_sym(customHandle, sysEgl, "eglCreateWindowSurface");
+    fn_eglCreateContext = (pfn_eglCreateContext)resolve_egl_sym(customHandle, sysEgl, "eglCreateContext");
+    fn_eglMakeCurrent = (pfn_eglMakeCurrent)resolve_egl_sym(customHandle, sysEgl, "eglMakeCurrent");
+    fn_eglGetCurrentContext = (pfn_eglGetCurrentContext)resolve_egl_sym(customHandle, sysEgl, "eglGetCurrentContext");
+    fn_eglSwapBuffers = (pfn_eglSwapBuffers)resolve_egl_sym(customHandle, sysEgl, "eglSwapBuffers");
+    fn_eglSwapInterval = (pfn_eglSwapInterval)resolve_egl_sym(customHandle, sysEgl, "eglSwapInterval");
+    fn_eglDestroySurface = (pfn_eglDestroySurface)resolve_egl_sym(customHandle, sysEgl, "eglDestroySurface");
+    fn_eglDestroyContext = (pfn_eglDestroyContext)resolve_egl_sym(customHandle, sysEgl, "eglDestroyContext");
+    fn_eglTerminate = (pfn_eglTerminate)resolve_egl_sym(customHandle, sysEgl, "eglTerminate");
+    fn_eglGetError = (pfn_eglGetError)resolve_egl_sym(customHandle, sysEgl, "eglGetError");
+    fn_eglGetProcAddress = (pfn_eglGetProcAddress)resolve_egl_sym(customHandle, sysEgl, "eglGetProcAddress");
+
+    if (!fn_eglGetDisplay || !fn_eglInitialize || !fn_eglChooseConfig ||
+        !fn_eglCreateWindowSurface || !fn_eglCreateContext || !fn_eglMakeCurrent || !fn_eglSwapBuffers) {
+        /* Fallback directly to linked system EGL symbols */
+        fn_eglGetDisplay = eglGetDisplay;
+        fn_eglInitialize = eglInitialize;
+        fn_eglChooseConfig = eglChooseConfig;
+        fn_eglGetConfigAttrib = eglGetConfigAttrib;
+        fn_eglCreateWindowSurface = eglCreateWindowSurface;
+        fn_eglCreateContext = eglCreateContext;
+        fn_eglMakeCurrent = eglMakeCurrent;
+        fn_eglGetCurrentContext = eglGetCurrentContext;
+        fn_eglSwapBuffers = eglSwapBuffers;
+        fn_eglSwapInterval = eglSwapInterval;
+        fn_eglDestroySurface = eglDestroySurface;
+        fn_eglDestroyContext = eglDestroyContext;
+        fn_eglTerminate = eglTerminate;
+        fn_eglGetError = eglGetError;
+        fn_eglGetProcAddress = eglGetProcAddress;
+    }
+    return true;
 }
 
 void onyx_egl_set_surface(ANativeWindow* win, int width, int height) {
@@ -52,23 +160,23 @@ static bool ensure_egl_surface_locked(void) {
     }
 
     if (g_onyx.eglSurface != EGL_NO_SURFACE) {
-        eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        eglDestroySurface(g_onyx.eglDisplay, g_onyx.eglSurface);
+        fn_eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        fn_eglDestroySurface(g_onyx.eglDisplay, g_onyx.eglSurface);
         g_onyx.eglSurface = EGL_NO_SURFACE;
     }
 
     EGLint format = 0;
-    if (eglGetConfigAttrib(g_onyx.eglDisplay, g_onyx.eglConfig, EGL_NATIVE_VISUAL_ID, &format)) {
+    if (fn_eglGetConfigAttrib && fn_eglGetConfigAttrib(g_onyx.eglDisplay, g_onyx.eglConfig, EGL_NATIVE_VISUAL_ID, &format) && format != 0) {
         int w = atomic_load(&g_onyx.windowWidth);
         int h = atomic_load(&g_onyx.windowHeight);
         ANativeWindow_setBuffersGeometry(g_onyx.nativeWindow, w, h, format);
     }
 
-    g_onyx.eglSurface = eglCreateWindowSurface(
+    g_onyx.eglSurface = fn_eglCreateWindowSurface(
         g_onyx.eglDisplay, g_onyx.eglConfig, g_onyx.nativeWindow, NULL
     );
     if (g_onyx.eglSurface == EGL_NO_SURFACE) {
-        onyx_write_logf("[Onyx EGL] eglCreateWindowSurface failed: 0x%x", eglGetError());
+        onyx_write_logf("[Onyx EGL] eglCreateWindowSurface failed: 0x%x", fn_eglGetError ? fn_eglGetError() : 0);
         return false;
     }
     atomic_store(&g_onyx.surfaceDirty, false);
@@ -77,9 +185,10 @@ static bool ensure_egl_surface_locked(void) {
 
 EXTERNAL_API int pojavInit(void) {
     pthread_mutex_lock(&g_onyx.windowLock);
+    load_egl_functions_locked();
 
     if (g_onyx.eglDisplay == EGL_NO_DISPLAY) {
-        g_onyx.eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        g_onyx.eglDisplay = fn_eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (g_onyx.eglDisplay == EGL_NO_DISPLAY) {
             onyx_write_log("[Onyx EGL] eglGetDisplay(EGL_DEFAULT_DISPLAY) failed.");
             pthread_mutex_unlock(&g_onyx.windowLock);
@@ -87,8 +196,8 @@ EXTERNAL_API int pojavInit(void) {
         }
 
         EGLint major = 0, minor = 0;
-        if (!eglInitialize(g_onyx.eglDisplay, &major, &minor)) {
-            onyx_write_logf("[Onyx EGL] eglInitialize failed: 0x%x", eglGetError());
+        if (!fn_eglInitialize(g_onyx.eglDisplay, &major, &minor)) {
+            onyx_write_logf("[Onyx EGL] eglInitialize failed: 0x%x", fn_eglGetError ? fn_eglGetError() : 0);
             g_onyx.eglDisplay = EGL_NO_DISPLAY;
             pthread_mutex_unlock(&g_onyx.windowLock);
             return 0;
@@ -118,9 +227,9 @@ EXTERNAL_API int pojavInit(void) {
         };
 
         EGLint numConfigs = 0;
-        if (!eglChooseConfig(g_onyx.eglDisplay, configAttribsES3, &g_onyx.eglConfig, 1, &numConfigs) || numConfigs == 0) {
-            if (!eglChooseConfig(g_onyx.eglDisplay, configAttribsES2, &g_onyx.eglConfig, 1, &numConfigs) || numConfigs == 0) {
-                onyx_write_logf("[Onyx EGL] eglChooseConfig failed: 0x%x", eglGetError());
+        if (!fn_eglChooseConfig(g_onyx.eglDisplay, configAttribsES3, &g_onyx.eglConfig, 1, &numConfigs) || numConfigs == 0) {
+            if (!fn_eglChooseConfig(g_onyx.eglDisplay, configAttribsES2, &g_onyx.eglConfig, 1, &numConfigs) || numConfigs == 0) {
+                onyx_write_logf("[Onyx EGL] eglChooseConfig failed: 0x%x", fn_eglGetError ? fn_eglGetError() : 0);
                 pthread_mutex_unlock(&g_onyx.windowLock);
                 return 0;
             }
@@ -155,7 +264,7 @@ EXTERNAL_API void* pojavCreateContext(void* shareCtx) {
             EGL_CONTEXT_MINOR_VERSION, versions[i][1],
             EGL_NONE
         };
-        ctx = eglCreateContext(g_onyx.eglDisplay, g_onyx.eglConfig, share, ctxAttribs);
+        ctx = fn_eglCreateContext(g_onyx.eglDisplay, g_onyx.eglConfig, share, ctxAttribs);
         if (ctx != EGL_NO_CONTEXT) {
             onyx_write_logf("[Onyx EGL] Created GLES %d.%d context %p", versions[i][0], versions[i][1], ctx);
             break;
@@ -163,7 +272,7 @@ EXTERNAL_API void* pojavCreateContext(void* shareCtx) {
     }
 
     if (ctx == EGL_NO_CONTEXT) {
-        onyx_write_logf("[Onyx EGL] eglCreateContext failed: 0x%x", eglGetError());
+        onyx_write_logf("[Onyx EGL] eglCreateContext failed: 0x%x", fn_eglGetError ? fn_eglGetError() : 0);
         return NULL;
     }
     return (void*)ctx;
@@ -171,21 +280,21 @@ EXTERNAL_API void* pojavCreateContext(void* shareCtx) {
 
 EXTERNAL_API void pojavMakeCurrent(void* ctx) {
     pthread_mutex_lock(&g_onyx.windowLock);
-    if (g_onyx.eglDisplay == EGL_NO_DISPLAY) {
+    if (g_onyx.eglDisplay == EGL_NO_DISPLAY || !fn_eglMakeCurrent) {
         pthread_mutex_unlock(&g_onyx.windowLock);
         return;
     }
 
     if (ctx == NULL) {
-        eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        fn_eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         g_onyx.eglCurrentContext = EGL_NO_CONTEXT;
         pthread_mutex_unlock(&g_onyx.windowLock);
         return;
     }
 
     ensure_egl_surface_locked();
-    if (!eglMakeCurrent(g_onyx.eglDisplay, g_onyx.eglSurface, g_onyx.eglSurface, (EGLContext)ctx)) {
-        onyx_write_logf("[Onyx EGL] eglMakeCurrent(%p) failed: 0x%x", ctx, eglGetError());
+    if (!fn_eglMakeCurrent(g_onyx.eglDisplay, g_onyx.eglSurface, g_onyx.eglSurface, (EGLContext)ctx)) {
+        onyx_write_logf("[Onyx EGL] eglMakeCurrent(%p) failed: 0x%x", ctx, fn_eglGetError ? fn_eglGetError() : 0);
     } else {
         g_onyx.eglCurrentContext = (EGLContext)ctx;
     }
@@ -193,20 +302,22 @@ EXTERNAL_API void pojavMakeCurrent(void* ctx) {
 }
 
 EXTERNAL_API void* pojavGetCurrentContext(void) {
-    EGLContext cur = eglGetCurrentContext();
-    if (cur != EGL_NO_CONTEXT) return (void*)cur;
+    if (fn_eglGetCurrentContext) {
+        EGLContext cur = fn_eglGetCurrentContext();
+        if (cur != EGL_NO_CONTEXT) return (void*)cur;
+    }
     return (void*)g_onyx.eglCurrentContext;
 }
 
 EXTERNAL_API void pojavSwapBuffers(void) {
     pthread_mutex_lock(&g_onyx.windowLock);
-    if (g_onyx.eglDisplay != EGL_NO_DISPLAY && g_onyx.eglSurface != EGL_NO_SURFACE) {
+    if (g_onyx.eglDisplay != EGL_NO_DISPLAY && g_onyx.eglSurface != EGL_NO_SURFACE && fn_eglSwapBuffers) {
         if (atomic_load(&g_onyx.surfaceDirty)) {
             if (ensure_egl_surface_locked() && g_onyx.eglCurrentContext != EGL_NO_CONTEXT) {
-                eglMakeCurrent(g_onyx.eglDisplay, g_onyx.eglSurface, g_onyx.eglSurface, g_onyx.eglCurrentContext);
+                fn_eglMakeCurrent(g_onyx.eglDisplay, g_onyx.eglSurface, g_onyx.eglSurface, g_onyx.eglCurrentContext);
             }
         }
-        eglSwapBuffers(g_onyx.eglDisplay, g_onyx.eglSurface);
+        fn_eglSwapBuffers(g_onyx.eglDisplay, g_onyx.eglSurface);
 
         g_fpsFrameCount++;
         uint64_t now = now_ms();
@@ -222,24 +333,28 @@ EXTERNAL_API void pojavSwapBuffers(void) {
 }
 
 EXTERNAL_API void pojavSwapInterval(int interval) {
-    if (g_onyx.eglDisplay != EGL_NO_DISPLAY) {
-        eglSwapInterval(g_onyx.eglDisplay, interval);
+    if (g_onyx.eglDisplay != EGL_NO_DISPLAY && fn_eglSwapInterval) {
+        fn_eglSwapInterval(g_onyx.eglDisplay, interval);
     }
 }
 
 EXTERNAL_API void pojavTerminate(void) {
     pthread_mutex_lock(&g_onyx.windowLock);
     if (g_onyx.eglDisplay != EGL_NO_DISPLAY) {
-        eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (g_onyx.eglCurrentContext != EGL_NO_CONTEXT) {
-            eglDestroyContext(g_onyx.eglDisplay, g_onyx.eglCurrentContext);
+        if (fn_eglMakeCurrent) {
+            fn_eglMakeCurrent(g_onyx.eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        }
+        if (g_onyx.eglCurrentContext != EGL_NO_CONTEXT && fn_eglDestroyContext) {
+            fn_eglDestroyContext(g_onyx.eglDisplay, g_onyx.eglCurrentContext);
             g_onyx.eglCurrentContext = EGL_NO_CONTEXT;
         }
-        if (g_onyx.eglSurface != EGL_NO_SURFACE) {
-            eglDestroySurface(g_onyx.eglDisplay, g_onyx.eglSurface);
+        if (g_onyx.eglSurface != EGL_NO_SURFACE && fn_eglDestroySurface) {
+            fn_eglDestroySurface(g_onyx.eglDisplay, g_onyx.eglSurface);
             g_onyx.eglSurface = EGL_NO_SURFACE;
         }
-        eglTerminate(g_onyx.eglDisplay);
+        if (fn_eglTerminate) {
+            fn_eglTerminate(g_onyx.eglDisplay);
+        }
         g_onyx.eglDisplay = EGL_NO_DISPLAY;
     }
     pthread_mutex_unlock(&g_onyx.windowLock);
@@ -250,6 +365,14 @@ EXTERNAL_API void* pojavGetProcAddress(const char* name) {
     if (!name) return NULL;
     if (g_onyx.rendererHandle) {
         void* sym = dlsym(g_onyx.rendererHandle, name);
+        if (sym) return sym;
+    }
+    if (g_onyx.eglHandle) {
+        void* sym = dlsym(g_onyx.eglHandle, name);
+        if (sym) return sym;
+    }
+    if (fn_eglGetProcAddress) {
+        void* sym = (void*)fn_eglGetProcAddress(name);
         if (sym) return sym;
     }
     void* sym = dlsym(RTLD_DEFAULT, name);

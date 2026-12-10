@@ -2,6 +2,7 @@
 
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 OnyxEnviron g_onyx;
 static atomic_bool g_inited = false;
 static atomic_bool g_stdioRedirected = false;
+static int g_pipeReadFd = -1;
 
 typedef jint (*JLI_Launch_t)(
     int argc, char** argv,
@@ -24,6 +26,20 @@ typedef jint (*JLI_Launch_t)(
     jboolean javaw,
     jint ergo
 );
+
+void onyx_drain_stdio(void) {
+    if (g_pipeReadFd < 0) return;
+    int flags = fcntl(g_pipeReadFd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(g_pipeReadFd, F_SETFL, flags | O_NONBLOCK);
+    }
+    char chunk[1024];
+    ssize_t n;
+    while ((n = read(g_pipeReadFd, chunk, sizeof(chunk) - 1)) > 0) {
+        chunk[n] = '\0';
+        onyx_write_log_file_only(chunk);
+    }
+}
 
 static void* stdio_reader_thread(void* arg) {
     int readFd = *(int*)arg;
@@ -60,6 +76,7 @@ static void* stdio_reader_thread(void* arg) {
         onyx_write_log(lineBuf);
     }
     close(readFd);
+    g_pipeReadFd = -1;
     return NULL;
 }
 
@@ -74,6 +91,7 @@ static void start_stdio_redirect(void) {
         dup2(pipeFds[1], STDERR_FILENO);
         close(pipeFds[1]);
 
+        g_pipeReadFd = pipeFds[0];
         int* fdPtr = (int*)malloc(sizeof(int));
         if (fdPtr) {
             *fdPtr = pipeFds[0];
@@ -82,6 +100,7 @@ static void start_stdio_redirect(void) {
             pthread_detach(tid);
         } else {
             close(pipeFds[0]);
+            g_pipeReadFd = -1;
         }
     }
 }
@@ -118,7 +137,6 @@ EXTERNAL_API JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
             }
         }
     } else if (g_onyx.dalvikVm != vm) {
-        /* Second load from inside OpenJDK (LWJGL System.loadLibrary("pojavexec")) */
         g_onyx.runtimeVm = vm;
     }
 
@@ -154,6 +172,17 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeSetLdLibraryPath(
         (*env)->ReleaseStringUTFChars(env, ldPath, path);
     }
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+EXTERNAL_API JNIEXPORT void JNICALL
+Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeSetEglLibrary(
+    JNIEnv* env, jclass clazz, jstring eglPath
+) {
+    const char* path = eglPath ? (*env)->GetStringUTFChars(env, eglPath, NULL) : NULL;
+    onyx_set_egl_library(path);
+    if (path) {
+        (*env)->ReleaseStringUTFChars(env, eglPath, path);
+    }
 }
 
 EXTERNAL_API JNIEXPORT void JNICALL

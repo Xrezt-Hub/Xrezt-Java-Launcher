@@ -68,7 +68,7 @@ fun GamePlayScreen(
     var launchTriggered by remember { mutableStateOf(false) }
     var fps by remember { mutableIntStateOf(0) }
 
-    // Auto-scroll boot console to the newest line
+    // Keep live console scrolled to the latest line
     LaunchedEffect(consoleLogs.size) {
         if (consoleLogs.isNotEmpty()) {
             logListState.scrollToItem(consoleLogs.lastIndex)
@@ -131,12 +131,19 @@ fun GamePlayScreen(
                             if (!launchTriggered) {
                                 launchTriggered = true
                                 scope.launch {
-                                    MinecraftProcessLauncher.launchGame(
-                                        context = ctx,
-                                        settings = settings,
-                                        surfaceWidth = width,
-                                        surfaceHeight = height
-                                    )
+                                    try {
+                                        MinecraftProcessLauncher.launchGame(
+                                            context = ctx,
+                                            settings = settings,
+                                            surfaceWidth = width,
+                                            surfaceHeight = height
+                                        )
+                                    } catch (t: Throwable) {
+                                        OnyxNativeBridge.appendLog(
+                                            "[Onyx Fatal] ${t.javaClass.simpleName}: ${t.message}"
+                                        )
+                                        OnyxNativeBridge.onJvmExit(-98)
+                                    }
                                 }
                             }
                         }
@@ -161,14 +168,13 @@ fun GamePlayScreen(
             }
         )
 
-        // 2. Live Boot / Runtime Console Banner (kept clear of WASD & JUMP)
+        // 2. Live Boot / Runtime Console Banner (auto-hides once frames render)
         if (showConsoleOverlay) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(start = 205.dp, end = 120.dp, top = 56.dp, bottom = 20.dp)
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 210.dp)
+                    .widthIn(max = 540.dp)
+                    .heightIn(max = 210.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xD9080D17))
                     .border(1.dp, OnyxColors.BorderBright, RoundedCornerShape(14.dp))
@@ -208,7 +214,10 @@ fun GamePlayScreen(
                     items(consoleLogs) { line ->
                         Text(
                             text = line,
-                            color = if (line.contains("Error", ignoreCase = true) || line.contains("failed", ignoreCase = true))
+                            color = if (line.contains("Error", ignoreCase = true) ||
+                                line.contains("Fatal", ignoreCase = true) ||
+                                line.contains("failed", ignoreCase = true)
+                            )
                                 OnyxColors.Crimson
                             else
                                 OnyxColors.TextSecondary,
