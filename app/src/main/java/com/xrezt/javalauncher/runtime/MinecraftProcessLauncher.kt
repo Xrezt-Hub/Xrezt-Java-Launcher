@@ -23,6 +23,8 @@ object MinecraftProcessLauncher {
         val javaMajor: Int,
         val lwjglVersion: String,
         val resolvedRenderer: String,
+        val mainClass: String,
+        val cpJarCount: Int,
         val libJliPath: String,
         val eglLibPath: String?,
         val ldLibraryPath: String,
@@ -120,7 +122,7 @@ object MinecraftProcessLauncher {
             }
 
             OnyxNativeBridge.appendLog(
-                "[Onyx] Runtime=$normalizedJava | LWJGL=${prepared.lwjglVersion} | Renderer=${prepared.resolvedRenderer} | Surface=${surfaceWidth}x${surfaceHeight}"
+                "[Onyx] Runtime=$normalizedJava | LWJGL=${prepared.lwjglVersion} | Renderer=${prepared.resolvedRenderer} | Main=${prepared.mainClass} | Jars=${prepared.cpJarCount} | Surface=${surfaceWidth}x${surfaceHeight}"
             )
 
             for (soPath in prepared.preloadLibs) {
@@ -193,7 +195,6 @@ object MinecraftProcessLauncher {
         val rendererSo = RuntimeManager.findRendererLibrary(context, resolvedRenderer)
             ?: File(renderersDir, "libgl4es_114.so")
 
-        // MobileGlues acts as its own EGL provider; GL4ES uses system libEGL.so
         val eglLibPath = if (rendererSo.name.contains("mobileglues", ignoreCase = true)) {
             rendererSo.absolutePath
         } else {
@@ -260,16 +261,19 @@ object MinecraftProcessLauncher {
             "POJAV_RENDERER" to pojavRendererEnv
         )
 
-        // Exact OpenJDK Android dependency preload order before JLI_Launch
+        // Preload OpenJDK core + renderer + LWJGL natives in dependency order
         val preloadLibs = buildList {
             add(libJliFile.absolutePath)
             libJvmFile?.let { add(it.absolutePath) }
             listOf(
+                "libjimage.so",
+                "libzip.so",
                 "libfreetype.so",
                 "libverify.so",
                 "libjava.so",
                 "libnet.so",
                 "libnio.so",
+                "libextnet.so",
                 "libawt.so",
                 "libawt_headless.so",
                 "libfontmanager.so"
@@ -279,12 +283,19 @@ object MinecraftProcessLauncher {
             }
             add(File(renderersDir, "libopenal.so").absolutePath)
             add(rendererSo.absolutePath)
-            add(File(lwjglNativesDir, "liblwjgl.so").absolutePath)
-            add(File(lwjglNativesDir, "liblwjgl_opengl.so").absolutePath)
-            add(File(lwjglNativesDir, "liblwjgl_stb.so").absolutePath)
+            listOf(
+                "liblwjgl.so",
+                "liblwjgl_opengl.so",
+                "liblwjgl_stb.so",
+                "liblwjgl_openal.so",
+                "liblwjgl_freetype.so",
+                "liblwjgl_tinyfd.so"
+            ).forEach { lwName ->
+                val f = File(lwjglNativesDir, lwName)
+                if (f.exists()) add(f.absolutePath)
+            }
         }
 
-        // Build Classpath: Android-patched LWJGL jars + platform-allowed game libraries + client JAR
         val cpEntries = LinkedHashSet<String>()
         lwjglDir.listFiles()?.filter { it.extension == "jar" }?.sortedBy { it.name }?.forEach {
             cpEntries.add(it.absolutePath)
@@ -390,6 +401,8 @@ object MinecraftProcessLauncher {
             javaMajor = javaMajor,
             lwjglVersion = lwjglVersion,
             resolvedRenderer = resolvedRenderer,
+            mainClass = mainClass,
+            cpJarCount = cpEntries.size,
             libJliPath = libJliFile.absolutePath,
             eglLibPath = eglLibPath,
             ldLibraryPath = ldLibraryPath,

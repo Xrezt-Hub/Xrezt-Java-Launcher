@@ -102,7 +102,6 @@ static bool load_egl_functions_locked(void) {
 
     if (!fn_eglGetDisplay || !fn_eglInitialize || !fn_eglChooseConfig ||
         !fn_eglCreateWindowSurface || !fn_eglCreateContext || !fn_eglMakeCurrent || !fn_eglSwapBuffers) {
-        /* Fallback directly to linked system EGL symbols */
         fn_eglGetDisplay = eglGetDisplay;
         fn_eglInitialize = eglInitialize;
         fn_eglChooseConfig = eglChooseConfig;
@@ -247,6 +246,11 @@ EXTERNAL_API int pojavInitContext(void) {
 
 EXTERNAL_API void pojavInitOpenGL(void) {
     pojavInit();
+}
+
+EXTERNAL_API void pojavSetWindowHint(int hint, int value) {
+    (void)hint;
+    (void)value;
 }
 
 EXTERNAL_API void* pojavCreateContext(void* shareCtx) {

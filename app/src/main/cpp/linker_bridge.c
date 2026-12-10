@@ -11,30 +11,31 @@ bool onyx_update_ld_library_path(const char* ldPath) {
 
     setenv("LD_LIBRARY_PATH", ldPath, 1);
 
-    android_update_LD_LIBRARY_PATH_t updateFn =
-        (android_update_LD_LIBRARY_PATH_t)dlsym(RTLD_DEFAULT, "android_update_LD_LIBRARY_PATH");
+    void* libdl = dlopen("libdl.so", RTLD_LAZY);
+    android_update_LD_LIBRARY_PATH_t updateFn = NULL;
 
-    if (!updateFn) {
-        void* libdl = dlopen("libdl.so", RTLD_NOW);
-        if (libdl) {
-            updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(libdl, "android_update_LD_LIBRARY_PATH");
+    if (libdl) {
+        updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(libdl, "android_update_LD_LIBRARY_PATH");
+        if (!updateFn) {
+            /* Android 8+ Bionic linker exports the symbol with __loader_ prefix */
+            updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(libdl, "__loader_android_update_LD_LIBRARY_PATH");
         }
     }
 
     if (!updateFn) {
-        void* runtimeLib = dlopen("libandroid_runtime.so", RTLD_NOW);
-        if (runtimeLib) {
-            updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(runtimeLib, "android_update_LD_LIBRARY_PATH");
-        }
+        updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(RTLD_DEFAULT, "android_update_LD_LIBRARY_PATH");
+    }
+    if (!updateFn) {
+        updateFn = (android_update_LD_LIBRARY_PATH_t)dlsym(RTLD_DEFAULT, "__loader_android_update_LD_LIBRARY_PATH");
     }
 
     if (updateFn) {
         updateFn(ldPath);
-        onyx_write_logf("[Onyx Linker] android_update_LD_LIBRARY_PATH applied (%zu bytes).", strlen(ldPath));
+        onyx_write_logf("[Onyx Linker] Bionic LD_LIBRARY_PATH updated (%zu bytes).", strlen(ldPath));
         return true;
     }
 
-    onyx_write_log("[Onyx Linker] android_update_LD_LIBRARY_PATH symbol unavailable; using env fallback.");
+    onyx_write_log("[Onyx Linker] Bionic LD_LIBRARY_PATH updater unavailable; using env fallback.");
     return false;
 }
 

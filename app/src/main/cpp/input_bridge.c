@@ -11,6 +11,7 @@ void onyx_input_init(void) {
     g_onyx.eventHead = 0;
     g_onyx.eventTail = 0;
     g_onyx.eventWaitStopped = false;
+    atomic_store(&g_onyx.stopPumping, false);
     g_onyx.cursorX = 640.0;
     g_onyx.cursorY = 360.0;
 }
@@ -46,7 +47,13 @@ static bool pop_event(OnyxInputEvent* out) {
     return true;
 }
 
+EXTERNAL_API void pojavStopPumping(void) {
+    atomic_store(&g_onyx.stopPumping, true);
+    onyx_wake_event_wait();
+}
+
 EXTERNAL_API void pojavPumpEvents(void* target) {
+    if (atomic_load(&g_onyx.stopPumping)) return;
     void* win = target ? target : g_onyx.showingWindow;
     OnyxInputEvent evt;
     while (pop_event(&evt)) {

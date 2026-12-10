@@ -69,6 +69,7 @@ typedef struct {
     atomic_bool jvmRunning;
     atomic_bool inputReady;
     atomic_bool isGrabbing;
+    atomic_bool stopPumping;
     atomic_int currentFps;
     atomic_int lastExitCode;
 
@@ -98,12 +99,12 @@ extern OnyxEnviron g_onyx;
 
 /* Logging & Exit Hook */
 void onyx_init_log_file(const char* path);
+int onyx_get_log_fd(void);
 void onyx_write_log(const char* line);
 void onyx_write_log_file_only(const char* line);
 void onyx_write_logf(const char* fmt, ...);
 void onyx_install_exit_hook(void);
 void onyx_notify_kotlin_exit(int code);
-void onyx_drain_stdio(void);
 
 /* Linker Bridge */
 bool onyx_update_ld_library_path(const char* ldPath);
@@ -114,6 +115,7 @@ void onyx_input_init(void);
 void onyx_push_event(const OnyxInputEvent* evt);
 void onyx_wake_event_wait(void);
 EXTERNAL_API void pojavPumpEvents(void* target);
+EXTERNAL_API void pojavStopPumping(void);
 
 /* EGL Bridge */
 void onyx_set_egl_library(const char* path);
@@ -126,5 +128,6 @@ EXTERNAL_API void pojavMakeCurrent(void* ctx);
 EXTERNAL_API void* pojavGetCurrentContext(void);
 EXTERNAL_API void pojavSwapBuffers(void);
 EXTERNAL_API void pojavSwapInterval(int interval);
+EXTERNAL_API void pojavSetWindowHint(int hint, int value);
 EXTERNAL_API void pojavTerminate(void);
 EXTERNAL_API void* pojavGetProcAddress(const char* name);

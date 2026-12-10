@@ -2,7 +2,7 @@
 
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
-#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +11,6 @@
 OnyxEnviron g_onyx;
 static atomic_bool g_inited = false;
 static atomic_bool g_stdioRedirected = false;
-static int g_pipeReadFd = -1;
 
 typedef jint (*JLI_Launch_t)(
     int argc, char** argv,
@@ -27,81 +26,37 @@ typedef jint (*JLI_Launch_t)(
     jint ergo
 );
 
-void onyx_drain_stdio(void) {
-    if (g_pipeReadFd < 0) return;
-    int flags = fcntl(g_pipeReadFd, F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(g_pipeReadFd, F_SETFL, flags | O_NONBLOCK);
-    }
-    char chunk[1024];
-    ssize_t n;
-    while ((n = read(g_pipeReadFd, chunk, sizeof(chunk) - 1)) > 0) {
-        chunk[n] = '\0';
-        onyx_write_log_file_only(chunk);
-    }
-}
-
-static void* stdio_reader_thread(void* arg) {
-    int readFd = *(int*)arg;
-    free(arg);
-
-    char chunk[1024];
-    char lineBuf[1024];
-    size_t lineLen = 0;
-
-    ssize_t n;
-    while ((n = read(readFd, chunk, sizeof(chunk))) > 0) {
-        for (ssize_t i = 0; i < n; ++i) {
-            char c = chunk[i];
-            if (c == '\n') {
-                if (lineLen > 0) {
-                    lineBuf[lineLen] = '\0';
-                    onyx_write_log(lineBuf);
-                    lineLen = 0;
-                }
-            } else if (c != '\r') {
-                if (lineLen < sizeof(lineBuf) - 1) {
-                    lineBuf[lineLen++] = c;
-                } else {
-                    lineBuf[lineLen] = '\0';
-                    onyx_write_log(lineBuf);
-                    lineLen = 0;
-                    lineBuf[lineLen++] = c;
-                }
-            }
-        }
-    }
-    if (lineLen > 0) {
-        lineBuf[lineLen] = '\0';
-        onyx_write_log(lineBuf);
-    }
-    close(readFd);
-    g_pipeReadFd = -1;
-    return NULL;
-}
-
-static void start_stdio_redirect(void) {
+/*
+ * Redirect stdout & stderr directly to the persistent latest.log file descriptor
+ * (opened with O_APPEND). Unlike a background pipe thread, direct dup2 guarantees
+ * zero lost lines even if OpenJDK exits via _exit(1).
+ */
+static void redirect_stdio_to_log(void) {
     if (atomic_exchange(&g_stdioRedirected, true)) return;
-
-    int pipeFds[2];
-    if (pipe(pipeFds) == 0) {
-        setvbuf(stdout, NULL, _IOLBF, 0);
+    int fd = onyx_get_log_fd();
+    if (fd >= 0) {
+        setvbuf(stdout, NULL, _IONBF, 0);
         setvbuf(stderr, NULL, _IONBF, 0);
-        dup2(pipeFds[1], STDOUT_FILENO);
-        dup2(pipeFds[1], STDERR_FILENO);
-        close(pipeFds[1]);
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+    }
+}
 
-        g_pipeReadFd = pipeFds[0];
-        int* fdPtr = (int*)malloc(sizeof(int));
-        if (fdPtr) {
-            *fdPtr = pipeFds[0];
-            pthread_t tid;
-            pthread_create(&tid, NULL, stdio_reader_thread, fdPtr);
-            pthread_detach(tid);
+/*
+ * Clear Android ART signal handlers before launching HotSpot JVM so OpenJDK
+ * can safely install its own SIGSEGV/safepoint/null-check handlers.
+ */
+static void reset_signals_for_hotspot(void) {
+    struct sigaction clean_sa;
+    memset(&clean_sa, 0, sizeof(struct sigaction));
+    for (int sigid = SIGHUP; sigid < NSIG; sigid++) {
+        if (sigid == SIGKILL || sigid == SIGSTOP) continue;
+        if (sigid == SIGSEGV) {
+            clean_sa.sa_handler = SIG_IGN;
         } else {
-            close(pipeFds[0]);
-            g_pipeReadFd = -1;
+            clean_sa.sa_handler = SIG_DFL;
         }
+        sigaction(sigid, &clean_sa, NULL);
     }
 }
 
@@ -229,7 +184,7 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeLaunchJvm(
     }
 
     onyx_install_exit_hook();
-    start_stdio_redirect();
+    redirect_stdio_to_log();
 
     const char* jliStr = (*env)->GetStringUTFChars(env, jliPath, NULL);
     if (!jliStr) {
@@ -238,7 +193,7 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeLaunchJvm(
     }
 
     dlerror();
-    void* libjli = dlopen(jliStr, RTLD_NOW | RTLD_GLOBAL);
+    void* libjli = dlopen(jliStr, RTLD_LAZY | RTLD_GLOBAL);
     if (!libjli) {
         const char* err = dlerror();
         onyx_write_logf("[Onyx JRE] dlopen(%s) failed: %s", jliStr, err ? err : "unknown error");
@@ -273,7 +228,11 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeLaunchJvm(
         if (jstr) (*env)->DeleteLocalRef(env, jstr);
     }
 
-    onyx_write_logf("[Onyx JRE] Calling JLI_Launch with %d arguments...", (int)argc);
+    reset_signals_for_hotspot();
+
+    const char* prog = (argc > 0 && argv[0]) ? argv[0] : "java";
+    onyx_write_logf("[Onyx JRE] Calling JLI_Launch with %d arguments (signals reset)...", (int)argc);
+
     jint exitCode = pJLI_Launch(
         (int)argc,
         argv,
@@ -281,8 +240,8 @@ Java_com_xrezt_javalauncher_engine_OnyxNativeBridge_nativeLaunchJvm(
         0, NULL,
         "1.8.0-internal",
         "1.8",
-        "java",
-        "openjdk",
+        prog,
+        prog,
         JNI_FALSE,
         JNI_FALSE,
         JNI_FALSE,

@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -37,8 +38,10 @@ import com.xrezt.javalauncher.engine.GlfwBridge
 import com.xrezt.javalauncher.engine.GlfwKeys
 import com.xrezt.javalauncher.engine.OnyxNativeBridge
 import com.xrezt.javalauncher.runtime.MinecraftProcessLauncher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -51,11 +54,12 @@ fun GamePlayScreen(
     onOpenSettings: () -> Unit,
     onExitToLauncher: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val consoleLogs by OnyxNativeBridge.consoleLogs.collectAsState()
     val jvmExitCode by OnyxNativeBridge.jvmExitCode.collectAsState()
     val logListState = rememberLazyListState()
 
+    var liveLogLines by remember { mutableStateOf<List<String>>(listOf("[Onyx] Starting engine...")) }
     var hudVisible by remember { mutableStateOf(settings.showHudOnStart) }
     var mouseEnabled by remember { mutableStateOf(false) }
     var sneakToggled by remember { mutableStateOf(false) }
@@ -68,22 +72,33 @@ fun GamePlayScreen(
     var launchTriggered by remember { mutableStateOf(false) }
     var fps by remember { mutableIntStateOf(0) }
 
-    // Keep live console scrolled to the latest line
-    LaunchedEffect(consoleLogs.size) {
-        if (consoleLogs.isNotEmpty()) {
-            logListState.scrollToItem(consoleLogs.lastIndex)
+    LaunchedEffect(liveLogLines.size) {
+        if (liveLogLines.isNotEmpty()) {
+            logListState.scrollToItem(liveLogLines.lastIndex)
         }
     }
 
-    // Poll live EGL swap FPS and auto-hide boot log once frames start rendering
+    // Poll live EGL swap FPS + tail persistent latest.log into on-screen console
     LaunchedEffect(Unit) {
         while (true) {
-            delay(500L)
+            delay(400L)
             val curFps = GlfwBridge.getFps()
             fps = curFps
             if (curFps > 0 && !autoHidConsole) {
                 autoHidConsole = true
                 showConsoleOverlay = false
+            }
+            if (showConsoleOverlay) {
+                val tail = withContext(Dispatchers.IO) {
+                    OnyxNativeBridge.readLatestLog(context)
+                        .lineSequence()
+                        .filter { it.isNotBlank() }
+                        .toList()
+                        .takeLast(80)
+                }
+                if (tail.isNotEmpty()) {
+                    liveLogLines = tail
+                }
             }
         }
     }
@@ -211,10 +226,11 @@ fun GamePlayScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(consoleLogs) { line ->
+                    items(liveLogLines) { line ->
                         Text(
                             text = line,
                             color = if (line.contains("Error", ignoreCase = true) ||
+                                line.contains("Exception", ignoreCase = true) ||
                                 line.contains("Fatal", ignoreCase = true) ||
                                 line.contains("failed", ignoreCase = true)
                             )
